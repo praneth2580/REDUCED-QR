@@ -11,7 +11,8 @@ import { cropViewfinder } from '../encoders/rqr/viewfinder';
 const FRAME_GAP_MS = 40;
 /** Re-check interval while the tab is hidden or the camera has no frame yet. */
 const IDLE_MS = 300;
-const CROP_SIZE = 640;
+/** Largest frame sent to the decoder; smaller camera frames are used at their own size. */
+const MAX_FRAME_SIZE = 1024;
 const SCAN_INSETS = [0, 0.05, 0.1, 0.16, 0.22, 0.28];
 const MAX_LOGS = 150;
 const MISS_LOG_EVERY = 8;
@@ -211,7 +212,7 @@ export default function QrLiveScanner() {
 
       let image: ImageData;
       try {
-        image = cropViewfinder(video, frame, canvas, CROP_SIZE).image;
+        image = cropViewfinder(video, frame, canvas, MAX_FRAME_SIZE).image;
       } catch (cropError) {
         logMiss(cropError instanceof Error ? cropError.message : 'Could not read camera frame');
         schedule(IDLE_MS);
@@ -275,7 +276,8 @@ export default function QrLiveScanner() {
 
     try {
       if (!navigator.mediaDevices?.getUserMedia) throw new Error('getUserMedia unavailable');
-      const video: MediaTrackConstraints = { width: { ideal: 1280 }, height: { ideal: 1280 } };
+      // Full HD where available: more pixels per cell is the biggest win for dense codes.
+      const video: MediaTrackConstraints = { width: { ideal: 1920 }, height: { ideal: 1080 } };
       if (deviceIdRef.current) video.deviceId = { exact: deviceIdRef.current };
       else video.facingMode = { ideal: 'environment' };
       const stream = await navigator.mediaDevices.getUserMedia({ audio: false, video });
@@ -450,7 +452,7 @@ export default function QrLiveScanner() {
       return;
     }
     try {
-      const { image } = cropViewfinder(video, frame, canvas, CROP_SIZE);
+      const { image } = cropViewfinder(video, frame, canvas, MAX_FRAME_SIZE);
       const previewUrl = canvas.toDataURL('image/png');
       stopCamera();
       void processStill(image, 'Captured viewfinder still', previewUrl);

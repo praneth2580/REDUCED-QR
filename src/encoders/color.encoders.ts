@@ -59,10 +59,17 @@ export function colorEncoder(text: string, bit_length: number = 6): string[] {
   return hexs;
 }
 
+const paletteCache = new Map<number, number[]>();
+
+// Called for every channel of every decoded cell, so the levels are computed once per size.
 function paletteLevels(bit_per_color: number): number[] {
-  const levels = 2 ** bit_per_color;
-  if (levels === 1) return [0];
-  return Array.from({ length: levels }, (_, i) => Math.round(i * (255 / (levels - 1))));
+  let palette = paletteCache.get(bit_per_color);
+  if (!palette) {
+    const levels = 2 ** bit_per_color;
+    palette = levels === 1 ? [0] : Array.from({ length: levels }, (_, i) => Math.round(i * (255 / (levels - 1))));
+    paletteCache.set(bit_per_color, palette);
+  }
+  return palette;
 }
 
 function quantizeChannel(value: number, bit_per_color: number): string {

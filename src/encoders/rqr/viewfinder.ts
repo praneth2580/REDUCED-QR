@@ -60,7 +60,7 @@ export function cropViewfinder(
   video: HTMLVideoElement,
   overlay: HTMLElement,
   canvas: HTMLCanvasElement,
-  outSize = 640
+  maxSize = 1024
 ): { image: ImageData; source: SourceRect } {
   if (video.readyState < 2 || video.videoWidth === 0) {
     throw new Error('Video is not ready.');
@@ -76,6 +76,9 @@ export function cropViewfinder(
   const side = Math.min(sw, sh);
   const squareSx = sx + (sw - side) / 2;
   const squareSy = sy + (sh - side) / 2;
+  // Keep the camera's own resolution (never upscale): dense codes need every pixel, and
+  // shrinking a 1080p frame to 640px halves the pixels per cell.
+  const outSize = Math.max(64, Math.min(maxSize, Math.round(side)));
 
   canvas.width = outSize;
   canvas.height = outSize;

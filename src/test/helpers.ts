@@ -139,6 +139,12 @@ export type CameraShotOptions = {
   clutter?: boolean;
   /** Halve colour resolution like camera video (4:2:0), which smears colour across cell edges. */
   chroma420?: boolean;
+  /** Phone-camera processing: gamma, contrast and saturation boost (1 = unchanged). */
+  tone?: { gamma?: number; contrast?: number; saturation?: number };
+  /** Exposure gain; above 1 clips bright colours like an overexposed screen. */
+  exposure?: number;
+  /** Additive light hotspot (glare) at a point, with a radius in pixels and strength 0..1. */
+  glare?: { x: number; y: number; radius: number; strength: number };
 };
 
 /**
@@ -197,10 +203,25 @@ export function cameraShot(grid: string[][], options: CameraShotOptions = {}): I
         }
       }
       const vignette = 1 - 0.25 * (((x - size / 2) / (size / 2)) ** 2 + ((y - size / 2) / (size / 2)) ** 2);
+      const exposure = options.exposure ?? 1;
+      let light = [
+        (c[0] * lr * vignette + 8) * exposure,
+        (c[1] * lg * vignette + 8) * exposure,
+        (c[2] * lb * vignette + 10) * exposure,
+      ].map((v) => v / 255);
+      if (options.glare) {
+        const { x: gx, y: gy, radius, strength } = options.glare;
+        const boost = strength * Math.exp(-(((x - gx) ** 2 + (y - gy) ** 2) / radius ** 2));
+        light = light.map((v) => v + boost);
+      }
+      if (options.tone) {
+        const { gamma = 1, contrast = 1, saturation = 1 } = options.tone;
+        light = light.map((v) => 0.5 + (Math.pow(Math.max(0, v), 1 / gamma) - 0.5) * contrast);
+        const luma = 0.299 * light[0] + 0.587 * light[1] + 0.114 * light[2];
+        light = light.map((v) => luma + (v - luma) * saturation);
+      }
       const o = (y * size + x) * 4;
-      data[o] = c[0] * lr * vignette + 8 + (random() - 0.5) * noise;
-      data[o + 1] = c[1] * lg * vignette + 8 + (random() - 0.5) * noise;
-      data[o + 2] = c[2] * lb * vignette + 10 + (random() - 0.5) * noise;
+      for (let k = 0; k < 3; k++) data[o + k] = light[k] * 255 + (random() - 0.5) * noise;
       data[o + 3] = 255;
     }
   }

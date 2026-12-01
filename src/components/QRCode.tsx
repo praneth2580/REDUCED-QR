@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Button } from './Button';
 import { RqrStats } from './RqrStats';
 import { encode } from '../encoders/rqr/v1.encoder';
+import { paintRqr, rqrLayout } from '../encoders/rqr/render';
 
 interface QrCodeProps {
   data: string;
@@ -40,28 +41,23 @@ export function QrCode({
     }
   }, [data, version, width, height]);
 
+  const layout = useMemo(() => (result.kind === 'ok' ? rqrLayout(result.gridSize) : null), [result]);
+
   const drawQrCode = useCallback(
     (canvas: HTMLCanvasElement) => {
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
-
-      ctx.clearRect(0, 0, canvas.width, canvas.height);
-      if (result.kind !== 'ok') return;
-
-      const { grid, gridSize } = result;
-      const cellSize = Math.min(width, height) / gridSize;
-
-      for (let r = 0; r < gridSize; r++) {
-        for (let c = 0; c < gridSize; c++) {
-          const color = grid[r][c];
-          if (color) {
-            ctx.fillStyle = color;
-            ctx.fillRect(c * cellSize, r * cellSize, cellSize, cellSize);
-          }
-        }
+      if (result.kind !== 'ok' || !layout) {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        return;
       }
+      // The canvas works at full resolution with whole-pixel cells (crisp, seam-free
+      // downloads); CSS scales it down for display.
+      canvas.width = layout.size;
+      canvas.height = layout.size;
+      paintRqr(ctx, result.grid, layout);
     },
-    [result, width, height]
+    [result, layout]
   );
 
   const setCanvasRef = (canvas: HTMLCanvasElement | null) => {
@@ -93,7 +89,11 @@ export function QrCode({
 
   return (
     <div className='flex flex-col items-center justify-center'>
-      <canvas ref={setCanvasRef} width={width} height={height} />
+      <canvas
+        ref={setCanvasRef}
+        style={{ width: Math.min(width, height), height: Math.min(width, height), imageRendering: 'pixelated' }}
+        aria-label='Generated RQR code'
+      />
       <div className='mt-4'>
         <RqrStats {...result} />
       </div>

@@ -83,16 +83,27 @@ function chroma(p: RGB): number {
   return Math.max(p.r, p.g, p.b) - Math.min(p.r, p.g, p.b);
 }
 
+/**
+ * Marker colours are strongly saturated: the marker's channel must clearly dominate the
+ * other two, not just lead them. Without the ratio test, warm-lit wood, skin or cardboard
+ * (e.g. 102,83,74) passes as "red" and drags marker corners off the code.
+ */
+const MARKER_DOMINANCE = 0.35;
+
+function dominates(main: number, a: number, b: number): boolean {
+  return main > 0 && (main - Math.max(a, b)) / main > MARKER_DOMINANCE;
+}
+
 function isRedFinder(p: RGB): boolean {
-  return p.r > 90 && redness(p) > 22 && p.r > p.g + 18 && p.r > p.b + 18;
+  return p.r > 90 && redness(p) > 22 && p.r > p.g + 18 && p.r > p.b + 18 && dominates(p.r, p.g, p.b);
 }
 
 function isBlueFinder(p: RGB): boolean {
-  return p.b > 90 && blueness(p) > 22 && p.b > p.r + 18 && p.b > p.g + 18;
+  return p.b > 90 && blueness(p) > 22 && p.b > p.r + 18 && p.b > p.g + 18 && dominates(p.b, p.r, p.g);
 }
 
 function isGreenFinder(p: RGB): boolean {
-  return p.g > 90 && greenness(p) > 22 && p.g > p.r + 18 && p.g > p.b + 18;
+  return p.g > 90 && greenness(p) > 22 && p.g > p.r + 18 && p.g > p.b + 18 && dominates(p.g, p.r, p.b);
 }
 
 function isDarkFinder(p: RGB): boolean {
@@ -255,10 +266,11 @@ function farthestPoint(points: Point[], from: Point, within: Point, radius: numb
  *
  * It is self-calibrating: walking from the corner towards the centre, the marker colour
  * lasts exactly one cell diagonal, so the white cell's middle is 1.5x that run away.
+ * Returns that run (one cell diagonal, in pixels) when the check passes, otherwise 0.
  */
-function innerCellIsWhite(image: PixelBuffer, corner: Point, centre: Point, match: (p: RGB) => boolean): boolean {
+function markerRun(image: PixelBuffer, corner: Point, centre: Point, match: (p: RGB) => boolean): number {
   const d = dist(corner, centre);
-  if (d < 8) return false;
+  if (d < 8) return 0;
   const ux = (centre.x - corner.x) / d;
   const uy = (centre.y - corner.y) / d;
   const at = (t: number) => getPixel(image, corner.x + ux * t, corner.y + uy * t);
@@ -277,7 +289,7 @@ function innerCellIsWhite(image: PixelBuffer, corner: Point, centre: Point, matc
       break;
     }
   }
-  if (run < 1.5) return false;
+  if (run < 1.5) return 0;
 
   // Majority vote over a small patch: perspective can put the patch edge on the marker arm,
   // and one stray pixel should not veto a real marker.
@@ -292,7 +304,11 @@ function innerCellIsWhite(image: PixelBuffer, corner: Point, centre: Point, matc
       total++;
     }
   }
-  return white / total >= 0.6;
+  return white / total >= 0.6 ? run : 0;
+}
+
+function innerCellIsWhite(image: PixelBuffer, corner: Point, centre: Point, match: (p: RGB) => boolean): boolean {
+  return markerRun(image, corner, centre, match) > 0;
 }
 
 function triangleShape(red: Point, blue: Point, green: Point): number {
@@ -320,6 +336,53 @@ type QuadCandidate = { quad: Quad; score: number };
 function markerCorner(blob: Blob, centre: Point, span: number): Point | null {
   // Bound the search so a blob that merged with background cannot drag the corner away.
   return farthestPoint(blob.points, centre, { x: blob.cx, y: blob.cy }, span * 0.15);
+}
+
+/**
+ * Finds the black marker's outer corner when the marker touches a dark background (a code
+ * with no white margin shown on a dark screen), so it is not a separate blob.
+ *
+ * Every dark pixel near the guess is tested with the inner-white-cell check. For a point
+ * t pixels outward of the true corner along the diagonal, the dark run is d + t (d = one
+ * cell diagonal) and its probe lands in the white cell exactly when -d <= t <= d. So the
+ * passing points form a band centred on the true corner, and their centroid is the corner
+ * estimate. (The outermost passing point would be biased outward by up to a cell.)
+ */
+function cornerInDarkSurroundings(
+  image: PixelBuffer,
+  guess: Point,
+  centre: Point,
+  span: number,
+  cellDiagonal: number
+): Point | null {
+  const step = Math.max(1, Math.round(cellDiagonal / 5));
+  const bandCentroid = (around: Point, radius: number): Point | null => {
+    let sumX = 0;
+    let sumY = 0;
+    let count = 0;
+    for (let y = Math.round(around.y - radius); y <= around.y + radius; y += step) {
+      for (let x = Math.round(around.x - radius); x <= around.x + radius; x += step) {
+        if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
+        if (!isDarkFinder(getPixel(image, x, y))) continue;
+        const run = markerRun(image, { x, y }, centre, isDarkFinder);
+        // Perspective can make this marker bigger or smaller than the other three.
+        if (run > cellDiagonal * 0.4 && run < cellDiagonal * 2.5) {
+          sumX += x;
+          sumY += y;
+          count++;
+        }
+      }
+    }
+    return count ? { x: sumX / count, y: sumY / count } : null;
+  };
+  // The guess can be far off under strong tilt, cutting the band off at the window edge and
+  // biasing the centroid. Search wide first, then re-centre a tight window on the result
+  // so the whole band is inside it.
+  let corner = bandCentroid(guess, Math.max(6, span * 0.12));
+  for (let pass = 0; pass < 2 && corner; pass++) {
+    corner = bandCentroid(corner, cellDiagonal * 2.5) ?? corner;
+  }
+  return corner;
 }
 
 /** Finds the code's four outer corners from its red/blue/green/black corner markers. */
@@ -378,19 +441,20 @@ export function locateFinderQuads(image: PixelBuffer): Quad[] {
         const tl = refineOuterCorner(image, seedTl, isRedFinder, centre, refineRadius);
         const tr = refineOuterCorner(image, seedTr, isBlueFinder, centre, refineRadius);
         const bl = refineOuterCorner(image, seedBl, isGreenFinder, centre, refineRadius);
-        if (
-          !innerCellIsWhite(image, tl, centre, isRedFinder) ||
-          !innerCellIsWhite(image, tr, centre, isBlueFinder) ||
-          !innerCellIsWhite(image, bl, centre, isGreenFinder)
-        ) {
-          continue;
-        }
+        const runs = [
+          markerRun(image, tl, centre, isRedFinder),
+          markerRun(image, tr, centre, isBlueFinder),
+          markerRun(image, bl, centre, isGreenFinder),
+        ];
+        if (runs.some((run) => run === 0)) continue;
+        const cellDiagonal = (runs[0] + runs[1] + runs[2]) / 3;
 
         // Bottom-right is the black marker. Perspective makes the parallelogram guess drift,
         // so the nearest dark blob is not enough: it must also pass the marker test, which
         // rules out dark data cells inside the code. Dark background beyond the paper can
         // pass that test too, so among passing blobs take the one nearest the guess.
-        // With no passing blob, the guess itself is used.
+        // With no passing blob (the marker merged into a dark background), search the
+        // dark pixels near the guess directly; failing that, use the guess itself.
         const predicted = { x: tr.x + bl.x - tl.x, y: tr.y + bl.y - tl.y };
         darks ??= colourBlobs(image, isDarkFinder, stride, minSize);
         let br = predicted;
@@ -406,6 +470,7 @@ export function locateFinderQuads(image: PixelBuffer): Quad[] {
             br = corner;
           }
         }
+        if (br === predicted) br = cornerInDarkSurroundings(image, predicted, centre, span, cellDiagonal) ?? predicted;
 
         const quad = { tl, tr, bl, br };
         candidates.push({ quad, score: shape * Math.sqrt(sizeRatio) });

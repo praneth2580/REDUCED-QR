@@ -1,7 +1,8 @@
 import { colorDecoder } from '../color.encoders';
 import { decompactCodes, huffmanDecode } from '../huffman.encoders';
 import { binaryToAscii, bitsToBytes, bitsToUint, bytesToBits, hexToRgb, padBits, rgbDistance, rgbToHex } from '../utils';
-import { RqrEccError, readEccBytes } from './ecc';
+import { META_BLOCK_BYTES, META_PARITY_BYTES, RqrEccError, readEccBytes } from './ecc';
+import { ReedSolomonError, rsDecode } from './reedsolomon';
 import { capacityBytes, encode, encodeLegacyV1 } from './v1.encoder';
 import { unwarpRqr, unwarpRqrCandidates } from './perspective';
 import {
@@ -96,6 +97,9 @@ function chroma(p: RGB): number {
   return Math.max(p.r, p.g, p.b) - Math.min(p.r, p.g, p.b);
 }
 
+/** Reused between calls: sampleCell runs for every cell of every decode attempt. */
+let sampleScratch = new Float64Array(0);
+
 function sampleCell(
   image: PixelBuffer,
   row: number,
@@ -108,25 +112,31 @@ function sampleCell(
   const cx = (col + 0.5 + shiftX) * cellWidth;
   const cy = (row + 0.5 + shiftY) * cellHeight;
   const radius = Math.max(1, Math.floor(Math.min(cellWidth, cellHeight) * 0.22));
-  // Reads channels directly (no object per pixel) — this is the decoder's hottest loop.
+  // Per-channel median of the patch: a seam, edge blend or speck of glare inside the patch
+  // cannot drag the cell's colour the way it drags a mean (on a code with anti-aliased
+  // seams this cut the bytes needing repair from ~90 to 0). Reads channels directly (no
+  // object per pixel) since this is the decoder's hottest loop.
   const source = image.data;
   const maxX = image.width - 1;
   const maxY = image.height - 1;
-  let r = 0;
-  let g = 0;
-  let b = 0;
+  const side = 2 * radius + 1;
+  if (sampleScratch.length < side * side * 3) sampleScratch = new Float64Array(side * side * 3);
+  const reds = sampleScratch.subarray(0, side * side);
+  const greens = sampleScratch.subarray(side * side, 2 * side * side);
+  const blues = sampleScratch.subarray(2 * side * side, 3 * side * side);
   let count = 0;
   for (let dy = -radius; dy <= radius; dy++) {
     const row = clamp(Math.round(cy + dy), 0, maxY) * image.width;
     for (let dx = -radius; dx <= radius; dx++) {
       const index = (row + clamp(Math.round(cx + dx), 0, maxX)) * 4;
-      r += source[index];
-      g += source[index + 1];
-      b += source[index + 2];
+      reds[count] = source[index];
+      greens[count] = source[index + 1];
+      blues[count] = source[index + 2];
       count++;
     }
   }
-  return { r: r / count, g: g / count, b: b / count };
+  const mid = count >> 1;
+  return { r: reds.sort()[mid], g: greens.sort()[mid], b: blues.sort()[mid] };
 }
 
 function finderSignatureOk(image: PixelBuffer, gridSize: number): boolean {
@@ -247,40 +257,67 @@ export function inspectRqrFrame(image: PixelBuffer): RqrFrameInspect {
   };
 }
 
-function estimateLevels(
-  image: PixelBuffer,
-  gridSize: number
-): { black: RGB; white: RGB } | null {
-  const cellWidth = image.width / gridSize;
-  const cellHeight = image.height / gridSize;
-  const last = gridSize - 1;
-  const black = sampleCell(image, last, last, cellWidth, cellHeight);
-  const whites = [
-    sampleCell(image, 1, 1, cellWidth, cellHeight),
-    sampleCell(image, 1, last - 1, cellWidth, cellHeight),
-    sampleCell(image, last - 1, 1, cellWidth, cellHeight),
-  ];
-  const white = {
-    r: whites.reduce((s, p) => s + p.r, 0) / whites.length,
-    g: whites.reduce((s, p) => s + p.g, 0) / whites.length,
-    b: whites.reduce((s, p) => s + p.b, 0) / whites.length,
-  };
-  if (luma(black) > 70 || luma(white) < 160) return null;
-  if (white.r - black.r < 40 || white.g - black.g < 40 || white.b - black.b < 40) return null;
-  return { black, white };
+const PALETTE_LEVELS = [0, 85, 170, 255];
+/** Side of a colour-calibration tile, in cells. */
+const LEVEL_TILE_CELLS = 14;
+/** A tile needs this many data cells for its own level fit (4 levels per channel). */
+const MIN_TILE_CELLS = 60;
+
+/**
+ * Learns, per colour channel, where the camera put each of the 4 palette levels.
+ *
+ * Cameras apply tone curves, contrast and saturation boosts, so the mid levels (85, 170)
+ * land far from a straight line between black and white. The data cells themselves are a
+ * near-uniform mix of all four levels, so 1-D k-means over each channel (seeded from the
+ * measured black marker and white border cells) finds the real level positions.
+ */
+function kMeans4(values: number[], start: number[]): { centres: number[]; spread: number } {
+  let centres = start.slice();
+  let spread = 0;
+  for (let iteration = 0; iteration < 15; iteration++) {
+    const sums = [0, 0, 0, 0];
+    const counts = [0, 0, 0, 0];
+    spread = 0;
+    for (const value of values) {
+      let best = 0;
+      for (let k = 1; k < 4; k++) {
+        if (Math.abs(value - centres[k]) < Math.abs(value - centres[best])) best = k;
+      }
+      sums[best] += value;
+      counts[best]++;
+      spread += (value - centres[best]) ** 2;
+    }
+    const next = centres.map((centre, k) => (counts[k] ? sums[k] / counts[k] : centre));
+    const settled = next.every((centre, k) => Math.abs(centre - centres[k]) < 0.25);
+    centres = next;
+    if (settled) break;
+  }
+  return { centres, spread };
 }
 
-function applyLevels(color: RGB, levels: { black: RGB; white: RGB }): RGB {
-  const stretch = (value: number, black: number, white: number) => {
-    const span = white - black;
-    if (span < 8) return value;
-    return clamp(((value - black) / span) * 255, 0, 255);
-  };
-  return {
-    r: stretch(color.r, levels.black.r, levels.white.r),
-    g: stretch(color.g, levels.black.g, levels.white.g),
-    b: stretch(color.b, levels.black.b, levels.white.b),
-  };
+function orderedAndDistinct(centres: number[]): boolean {
+  return centres.every((centre, k) => k === 0 || centre - centres[k - 1] >= 8);
+}
+
+function learnChannelLevels(values: number[], black: number, white: number): number[] {
+  const linear = PALETTE_LEVELS.map((level) => black + ((white - black) * level) / 255);
+  if (white - black < 30 || values.length < 16) return PALETTE_LEVELS;
+  // Two starting points: the black-white line, and quartiles of the data (the four levels
+  // are about equally common). The line can get stuck when exposure pushes a mid level
+  // next to white; quartiles cannot. Keep whichever clusters more tightly.
+  const sorted = [...values].sort((x, y) => x - y);
+  const quartiles = [0.125, 0.375, 0.625, 0.875].map((q) => sorted[Math.floor(q * (sorted.length - 1))]);
+  const fits = [kMeans4(values, linear), kMeans4(values, quartiles)].filter((fit) => orderedAndDistinct(fit.centres));
+  if (!fits.length) return linear;
+  return fits.reduce((best, fit) => (fit.spread < best.spread ? fit : best)).centres;
+}
+
+function nearestLevel(value: number, centres: number[]): number {
+  let best = 0;
+  for (let k = 1; k < 4; k++) {
+    if (Math.abs(value - centres[k]) < Math.abs(value - centres[best])) best = k;
+  }
+  return PALETTE_LEVELS[best];
 }
 
 export function sampleImageToGrid(
@@ -291,9 +328,57 @@ export function sampleImageToGrid(
 ): string[][] {
   const cellWidth = image.width / gridSize;
   const cellHeight = image.height / gridSize;
-  const levels = estimateLevels(image, gridSize);
-  const grid: string[][] = [];
+  const raw: RGB[][] = [];
+  const dataColours: RGB[] = [];
+  const whiteColours: RGB[] = [];
+  const blackColours: RGB[] = [];
+  const blackHex = rgbToHex(0, 0, 0);
 
+  for (let row = 0; row < gridSize; row++) {
+    raw[row] = [];
+    for (let col = 0; col < gridSize; col++) {
+      const colour = sampleCell(image, row, col, cellWidth, cellHeight, shiftX, shiftY);
+      raw[row][col] = colour;
+      const marker = getCalibrationMarkerColor(row, col, gridSize);
+      if (marker === blackHex) blackColours.push(colour);
+      else if (!marker && isDataCell(row, col, gridSize)) dataColours.push(colour);
+      else if (!marker) whiteColours.push(colour);
+    }
+  }
+
+  const median = (list: number[]) => [...list].sort((x, y) => x - y)[list.length >> 1] ?? 0;
+  const channels = ['r', 'g', 'b'] as const;
+  const globalLevels = channels.map((channel) =>
+    learnChannelLevels(
+      dataColours.map((colour) => colour[channel]),
+      median(blackColours.map((colour) => colour[channel])),
+      median(whiteColours.map((colour) => colour[channel]))
+    )
+  );
+
+  // Glare or uneven light shifts the levels in one part of the code only, so refine the
+  // levels per tile (starting from the global fit) wherever a tile has enough data cells.
+  const tiles = Math.max(1, Math.round(gridSize / LEVEL_TILE_CELLS));
+  const tileOf = (index: number) => Math.min(tiles - 1, Math.floor((index * tiles) / gridSize));
+  const tileLevels: number[][][] = [];
+  for (let ty = 0; ty < tiles; ty++) {
+    for (let tx = 0; tx < tiles; tx++) {
+      const members: RGB[] = [];
+      for (let row = 0; row < gridSize; row++) {
+        if (tileOf(row) !== ty) continue;
+        for (let col = 0; col < gridSize; col++) {
+          if (tileOf(col) === tx && isDataCell(row, col, gridSize)) members.push(raw[row][col]);
+        }
+      }
+      tileLevels[ty * tiles + tx] = channels.map((channel, c) => {
+        if (tiles === 1 || members.length < MIN_TILE_CELLS) return globalLevels[c];
+        const fit = kMeans4(members.map((colour) => colour[channel]), globalLevels[c]);
+        return orderedAndDistinct(fit.centres) ? fit.centres : globalLevels[c];
+      });
+    }
+  }
+
+  const grid: string[][] = [];
   for (let row = 0; row < gridSize; row++) {
     grid[row] = [];
     for (let col = 0; col < gridSize; col++) {
@@ -302,9 +387,9 @@ export function sampleImageToGrid(
         grid[row][col] = marker;
         continue;
       }
-      let color = sampleCell(image, row, col, cellWidth, cellHeight, shiftX, shiftY);
-      if (levels) color = applyLevels(color, levels);
-      grid[row][col] = rgbToHex(color.r, color.g, color.b);
+      const levels = tileLevels[tileOf(row) * tiles + tileOf(col)];
+      const { r, g, b } = raw[row][col];
+      grid[row][col] = rgbToHex(nearestLevel(r, levels[0]), nearestLevel(g, levels[1]), nearestLevel(b, levels[2]));
     }
   }
 
@@ -441,21 +526,126 @@ function contentFrame(image: PixelBuffer): PixelBuffer | null {
   return cropRect(image, bounds.x, bounds.y, bounds.size, bounds.size);
 }
 
+/** Grid sizes whose marker pattern fits this frame, best first. */
+function plausibleGridSizes(image: PixelBuffer): Array<{ gridSize: number; score: number }> {
+  return v1Info.gridSize
+    .map((gridSize) => ({ gridSize, score: scoreGridSize(image, gridSize), signature: finderSignatureOk(image, gridSize) }))
+    .filter((size) => size.signature && size.score <= MAX_DETECT_SCORE)
+    .sort((a, b) => a.score - b.score);
+}
+
+type CellLists = { data: Array<[number, number]>; white: Array<[number, number]>; black: Array<[number, number]> };
+const cellListCache = new Map<number, CellLists>();
+
+/** Data cells in encoding order, plus the known-white and known-black cells, per grid size. */
+function cellLists(gridSize: number): CellLists {
+  let lists = cellListCache.get(gridSize);
+  if (!lists) {
+    lists = { data: [], white: [], black: [] };
+    const blackHex = rgbToHex(0, 0, 0);
+    for (let row = 0; row < gridSize; row++) {
+      for (let col = 0; col < gridSize; col++) {
+        const marker = getCalibrationMarkerColor(row, col, gridSize);
+        if (marker === blackHex) lists.black.push([row, col]);
+        else if (!marker && isDataCell(row, col, gridSize)) lists.data.push([row, col]);
+        else if (!marker) lists.white.push([row, col]);
+      }
+    }
+    cellListCache.set(gridSize, lists);
+  }
+  return lists;
+}
+
+/** Cells sampled to calibrate colour levels in the quick header check. */
+const QUICK_LEVEL_SAMPLES = 240;
+
+/**
+ * Cheap pre-check before a full decode: does this grid size (and sampling offset) yield a
+ * valid v2 meta block? The meta block (version + data length, Reed-Solomon protected) sits
+ * in the first and last ~16 data cells, so this samples only those plus a few hundred
+ * cells for colour levels, instead of every cell. Wrong sizes are rejected in about a
+ * millisecond rather than after a full 15-45ms sampling pass.
+ */
+function metaBlockLooksValid(image: PixelBuffer, gridSize: number, shiftX: number, shiftY: number): boolean {
+  const cellWidth = image.width / gridSize;
+  const cellHeight = image.height / gridSize;
+  const { data, white, black } = cellLists(gridSize);
+  const at = ([row, col]: [number, number]) => sampleCell(image, row, col, cellWidth, cellHeight, shiftX, shiftY);
+
+  const stride = Math.max(1, Math.floor(data.length / QUICK_LEVEL_SAMPLES));
+  const sample = data.filter((_, i) => i % stride === 0).map(at);
+  const whites = white.map(at);
+  const blacks = black.map(at);
+  const median = (list: number[]) => [...list].sort((x, y) => x - y)[list.length >> 1] ?? 0;
+  const levels = (['r', 'g', 'b'] as const).map((channel) =>
+    learnChannelLevels(
+      sample.map((colour) => colour[channel]),
+      median(blacks.map((colour) => colour[channel])),
+      median(whites.map((colour) => colour[channel]))
+    )
+  );
+  const bitsOf = (colour: RGB) =>
+    [colour.r, colour.g, colour.b]
+      .map((value, c) => (PALETTE_LEVELS.indexOf(nearestLevel(value, levels[c])) >>> 0).toString(2).padStart(2, '0'))
+      .join('');
+
+  const capacity = capacityBytes(gridSize);
+  const metaAt = (startByte: number): boolean => {
+    const firstBit = startByte * 8;
+    const firstCell = Math.floor(firstBit / BIT_SIZE);
+    const lastCell = Math.ceil((firstBit + META_BLOCK_BYTES * 8) / BIT_SIZE);
+    if (lastCell > data.length) return false;
+    const bits = data.slice(firstCell, lastCell).map(at).map(bitsOf).join('');
+    const offset = firstBit - firstCell * BIT_SIZE;
+    const bytes = bitsToBytes(bits.slice(offset, offset + META_BLOCK_BYTES * 8));
+    try {
+      const meta = rsDecode(bytes, META_PARITY_BYTES).data;
+      return meta[0] === V2_VERSION && meta[1] === 0;
+    } catch (error) {
+      if (error instanceof ReedSolomonError) return false;
+      throw error;
+    }
+  };
+  return metaAt(0) || metaAt(capacity - META_BLOCK_BYTES);
+}
+
+function tryFullDecode(image: PixelBuffer, gridSize: number, shiftX: number, shiftY: number, score: number) {
+  return { ...decodeFromGrid(sampleImageToGrid(image, gridSize, shiftX, shiftY)), detectScore: score };
+}
+
 function decodeExactFrame(image: PixelBuffer): RqrDecodeResult {
-  const detected = detectGridSize(image);
+  // The marker score only looks at the corner cells, which sit in nearly the same place for
+  // every grid size, so under blur, tilt or odd lighting it often ranks the wrong size
+  // first (33 came 5th in one tilted photo). So every plausible size is considered, but
+  // each is screened by the cheap meta-block check before a full decode. Shifts go in the
+  // outer loop so every size gets its centred attempt before any shifted ones.
+  const sizes = plausibleGridSizes(image);
+  if (!sizes.length) detectGridSize(image); // throws the descriptive "could not detect" error
   let lastError: Error | null = null;
-  let best: RqrDecodeResult | null = null;
 
   for (const [shiftX, shiftY] of SAMPLE_SHIFTS) {
-    try {
-      const decoded = decodeFromGrid(sampleImageToGrid(image, detected.gridSize, shiftX, shiftY));
-      const candidate = { ...decoded, detectScore: detected.score };
-      if (candidate.version === V2_VERSION) return candidate;
-      if (!best || (candidate.agreement ?? 0) > (best.agreement ?? 0)) {
-        best = candidate;
+    for (const size of sizes) {
+      if (!metaBlockLooksValid(image, size.gridSize, shiftX, shiftY)) continue;
+      try {
+        const decoded = tryFullDecode(image, size.gridSize, shiftX, shiftY, size.score);
+        if (decoded.version === V2_VERSION) return decoded;
+      } catch (error) {
+        lastError = error instanceof Error ? error : new Error(String(error));
       }
+    }
+  }
+
+  // v1 codes (made before error correction) have no meta block, so the screen above never
+  // passes them. Fall back to full decodes at the best-ranked size, as before.
+  let best: RqrDecodeResult | null = null;
+  const top = sizes[0];
+  for (const [shiftX, shiftY] of SAMPLE_SHIFTS) {
+    try {
+      const decoded = tryFullDecode(image, top.gridSize, shiftX, shiftY, top.score);
+      if (decoded.version === V2_VERSION) return decoded;
+      if (!best || (decoded.agreement ?? 0) > (best.agreement ?? 0)) best = decoded;
     } catch (error) {
-      lastError = error instanceof Error ? error : new Error(String(error));
+      lastError ??= error instanceof Error ? error : new Error(String(error));
     }
   }
 
@@ -662,48 +852,63 @@ export function decodeFromGrid(grid: string[][]): RqrDecodeResult {
   return { ...result, agreement };
 }
 
-const LEVEL_LOW_PERCENTILE = 0.01;
-const LEVEL_HIGH_PERCENTILE = 0.99;
+/** Share of pixels, by brightness, averaged for the white and black reference points. */
+const WHITE_PATCH_SHARE = 0.03;
+const BLACK_PATCH_SHARE = 0.01;
 
 /**
- * Per-channel white balance + contrast stretch. Dim photos and photos under coloured light
- * (warm bulbs, shade) shift every channel differently, which breaks both the finder colour
- * checks and the 4-level channel quantisation. Mapping each channel's 1st..99th percentile
- * onto 0..255 makes the code's white border white and its black marker black again.
- * Returns null when the image is already well balanced, so normal photos pay nothing.
+ * White balance + contrast stretch ("white patch" method). Dim photos and photos under
+ * coloured light (warm bulbs, shade, screen tint) shift every channel differently, which
+ * breaks both the marker colour checks and the 4-level channel quantisation.
+ *
+ * The white point is the average colour of the brightest pixels *by luma*: the paper and
+ * white cells. Per-channel percentiles would be fooled by saturated data cells (a pure
+ * blue cell is the "brightest blue" even under warm light). The black point likewise
+ * comes from the darkest pixels. Each channel is then stretched so white maps to 255 and
+ * black to 0. Returns null when the image is already well balanced.
  */
 export function autoLevels(image: PixelBuffer): PixelBuffer | null {
-  const histograms = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
   const pixelCount = image.width * image.height;
   const step = Math.max(1, Math.floor(pixelCount / 40000));
+  const byLuma: Array<Array<[number, number, number]>> = Array.from({ length: 256 }, () => []);
   let samples = 0;
   for (let i = 0; i < pixelCount; i += step) {
-    const offset = i * 4;
-    for (let c = 0; c < 3; c++) histograms[c][Math.round(image.data[offset + c])]++;
+    const o = i * 4;
+    const r = image.data[o];
+    const g = image.data[o + 1];
+    const b = image.data[o + 2];
+    byLuma[Math.round(0.299 * r + 0.587 * g + 0.114 * b)].push([r, g, b]);
     samples++;
   }
 
-  const percentile = (histogram: Uint32Array, fraction: number) => {
-    const target = samples * fraction;
-    let total = 0;
-    for (let v = 0; v < 256; v++) {
-      total += histogram[v];
-      if (total >= target) return v;
+  // Brightest (or darkest) pixels by luma, then only those near their median colour: bright
+  // saturated cells (yellow, cyan) can be almost as bright as white paper and would skew it.
+  const patch = (share: number, fromTop: boolean): number[] => {
+    const wanted = Math.max(1, Math.round(samples * share));
+    const picked: Array<[number, number, number]> = [];
+    for (let k = 0; k < 256 && picked.length < wanted; k++) {
+      for (const pixel of byLuma[fromTop ? 255 - k : k]) {
+        picked.push(pixel);
+        if (picked.length >= wanted) break;
+      }
     }
-    return 255;
+    const median = [0, 1, 2].map((c) => picked.map((p) => p[c]).sort((x, y) => x - y)[picked.length >> 1]);
+    const close = picked.filter((p) => Math.hypot(p[0] - median[0], p[1] - median[1], p[2] - median[2]) < 40);
+    const pool = close.length ? close : picked;
+    return [0, 1, 2].map((c) => pool.reduce((sum, p) => sum + p[c], 0) / pool.length);
   };
-  const lows = histograms.map((h) => percentile(h, LEVEL_LOW_PERCENTILE));
-  const highs = histograms.map((h) => percentile(h, LEVEL_HIGH_PERCENTILE));
+  const white = patch(WHITE_PATCH_SHARE, true);
+  const black = patch(BLACK_PATCH_SHARE, false);
 
-  const tinted = Math.max(...highs) - Math.min(...highs) > 20;
-  const dim = Math.min(...highs) < 215;
-  const lifted = Math.max(...lows) > 45;
+  const tinted = Math.max(...white) - Math.min(...white) > 20;
+  const dim = Math.min(...white) < 215;
+  const lifted = Math.max(...black) > 45;
   if (!tinted && !dim && !lifted) return null;
-  if (highs.some((high, c) => high - lows[c] < 40)) return null;
+  if (white.some((w, c) => w - black[c] < 40)) return null;
 
-  const luts = lows.map((low, c) => {
+  const luts = black.map((low, c) => {
     const lut = new Uint8ClampedArray(256);
-    const span = highs[c] - low;
+    const span = white[c] - low;
     for (let v = 0; v < 256; v++) lut[v] = ((v - low) / span) * 255;
     return lut;
   });
@@ -717,13 +922,15 @@ export function autoLevels(image: PixelBuffer): PixelBuffer | null {
   return { width: image.width, height: image.height, data };
 }
 
-function candidateFrames(image: PixelBuffer): PixelBuffer[] {
-  const frames: PixelBuffer[] = [...unwarpRqrCandidates(image)];
+type Frame = { image: PixelBuffer; warped: boolean };
+
+function candidateFrames(image: PixelBuffer): Frame[] {
+  const frames: Frame[] = unwarpRqrCandidates(image).map((warped) => ({ image: warped, warped: true }));
   const content = contentFrame(image);
-  if (content) frames.push(content);
+  if (content) frames.push({ image: content, warped: false });
   const square = ensureSquare(image);
   if (!content || content.width !== square.width || content.height !== square.height) {
-    frames.push(square);
+    frames.push({ image: square, warped: false });
   }
   return frames;
 }
@@ -745,8 +952,10 @@ export function decodeFromImageData(
   let best: RqrDecodeResult | null = null;
 
   for (const base of frames) {
-    for (const inset of insets) {
-      const frame = inset === 0 ? base : cropSquare(base, inset);
+    // A perspective-corrected frame is already cut exactly to the code; insets would crop
+    // its markers off. Insets only help the rough, axis-aligned crops.
+    for (const inset of base.warped ? [0] : insets) {
+      const frame = inset === 0 ? base.image : cropSquare(base.image, inset);
       try {
         const decoded = decodeExactFrame(frame);
         if (
