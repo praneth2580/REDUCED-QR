@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { RqrStats } from '../components/RqrStats';
-import { decodeFromImageSource, type RqrDecodeResult } from '../encoders/rqr/v1.decoder';
+import { decodeFromImageSource, type RqrDecodeResult } from '../encoders/rqr/decoder';
 
 function QrDecoder() {
   const [preview, setPreview] = useState<string>('');

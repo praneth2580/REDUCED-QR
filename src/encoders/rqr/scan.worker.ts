@@ -3,7 +3,7 @@
  * milliseconds (more on phones); running it here keeps the video and the page responsive.
  */
 import type { ScanRequest, ScanResponse } from './scan.protocol';
-import { decodeFromImageData } from './v1.decoder';
+import { decodeFromImageData } from './decoder';
 
 // The app's TS config targets the DOM, so describe the one worker API used here.
 const scope = self as unknown as {
@@ -12,10 +12,10 @@ const scope = self as unknown as {
 };
 
 scope.onmessage = (event) => {
-  const { id, width, height, buffer, insets } = event.data;
+  const { id, width, height, buffer } = event.data;
   const started = performance.now();
   try {
-    const result = decodeFromImageData({ width, height, data: new Uint8ClampedArray(buffer) }, { insets });
+    const result = decodeFromImageData({ width, height, data: new Uint8ClampedArray(buffer) });
     scope.postMessage({ id, ok: true, result, ms: performance.now() - started });
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);

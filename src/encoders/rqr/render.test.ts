@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { encode } from './v1.encoder';
+import { encode } from './encoder';
 import { QUIET_ZONE_CELLS, paintRqr, rqrLayout } from './render';
 
 type Rect = { fill: string; x: number; y: number; w: number; h: number };

@@ -1,5 +1,5 @@
 import type { ScanOutcome, ScanResponse } from './scan.protocol';
-import { decodeFromImageData } from './v1.decoder';
+import { decodeFromImageData } from './decoder';
 
 export type { ScanOutcome };
 
@@ -42,15 +42,15 @@ export class RqrScanClient {
   }
 
   /** Decodes one frame. The frame's pixel buffer is handed to the worker and must not be reused. */
-  decode(image: Pixels, insets?: number[]): Promise<ScanOutcome> {
+  decode(image: Pixels): Promise<ScanOutcome> {
     if (this.disposed) return Promise.resolve({ ok: false, error: 'Scanner stopped.', ms: 0 });
-    if (!this.worker) return this.decodeHere(image, insets);
+    if (!this.worker) return this.decodeHere(image);
 
     const id = this.nextId++;
     return new Promise((resolve) => {
       this.pending.set(id, resolve);
       const buffer = image.data.buffer as ArrayBuffer;
-      this.worker?.postMessage({ id, width: image.width, height: image.height, buffer, insets }, [buffer]);
+      this.worker?.postMessage({ id, width: image.width, height: image.height, buffer }, [buffer]);
     });
   }
 
@@ -73,13 +73,13 @@ export class RqrScanClient {
     this.pending.clear();
   }
 
-  private decodeHere(image: Pixels, insets?: number[]): Promise<ScanOutcome> {
+  private decodeHere(image: Pixels): Promise<ScanOutcome> {
     // Yield first so the UI can paint before the synchronous decode.
     return new Promise((resolve) => {
       setTimeout(() => {
         const started = performance.now();
         try {
-          const result = decodeFromImageData(image, { insets });
+          const result = decodeFromImageData(image);
           resolve({ ok: true, result, ms: performance.now() - started });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

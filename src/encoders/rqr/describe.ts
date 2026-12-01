@@ -1,6 +1,11 @@
-/** Human-readable redundancy of a code: Reed-Solomon strength for v2, copy count for v1. */
-export function rqrRedundancyLabel({ recoverable, backupLevel }: { recoverable?: number; backupLevel: number }): string {
-  return recoverable !== undefined
-    ? `survives ~${Math.floor(recoverable * 100)}% damage`
-    : `backup ${backupLevel.toFixed(2)}×`;
+import { PAYLOAD_MODE_NAMES, type PayloadMode } from './payload';
+
+/** Human-readable error-correction strength of a code. */
+export function rqrRedundancyLabel({ recoverable }: { recoverable: number }): string {
+  return `survives ~${Math.floor(recoverable * 100)}% damage`;
+}
+
+/** Human-readable name of how the text was packed. */
+export function rqrEncodingLabel(encoding: PayloadMode): string {
+  return PAYLOAD_MODE_NAMES[encoding] ?? 'unknown';
 }

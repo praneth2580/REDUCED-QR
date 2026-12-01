@@ -47,7 +47,7 @@ function Home() {
             </div>
           </div>
 
-          <QrCode data={generated} version={1} width={500} height={500} />
+          <QrCode data={generated} width={500} height={500} />
         </div>
       </div>
     </div>

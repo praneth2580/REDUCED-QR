@@ -1,4 +1,4 @@
-import type { RqrDecodeResult } from './v1.decoder';
+import type { RqrDecodeResult } from './decoder';
 
 /** Main thread → worker: one frame to decode. The pixel buffer is transferred, not copied. */
 export type ScanRequest = {
@@ -6,7 +6,6 @@ export type ScanRequest = {
   width: number;
   height: number;
   buffer: ArrayBuffer;
-  insets?: number[];
 };
 
 export type ScanOutcome =

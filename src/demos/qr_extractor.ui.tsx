@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { RqrStats } from '../components/RqrStats';
-import { decodeFromImageData, type RqrDecodeResult } from '../encoders/rqr/v1.decoder';
+import { decodeFromImageData, type RqrDecodeResult } from '../encoders/rqr/decoder';
 
 type Point = { x: number; y: number };
 type Selection = { start: Point; end: Point };

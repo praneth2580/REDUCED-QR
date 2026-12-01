@@ -17,16 +17,29 @@ The project also includes interactive demos of the compression algorithms it gre
 | **Demos** | Huffman (characters and words), RLE, dictionary and dictionary-group compression. |
 | **Binary** | Save text to a packed bit file and load it back. |
 
-## How an RQR code works
+## How an RQR code works (format v3)
 
-1. **Compress:** the text is Huffman-coded. Unicode, including emoji, is supported.
-2. **Frame:** a small header records the grid size and the Huffman table.
-3. **Protect (format v2):** the bytes are split into Reed-Solomon blocks of up to 255 bytes. At least 25% of every block is parity, and all spare space in the grid also becomes parity. Blocks are interleaved, so one smudge is shared across all of them. A 12-byte meta block (version and data length, with its own parity) is stored at both ends of the code.
-4. **Draw:** every 6 bits become one cell colour (4 levels per RGB channel). Coloured corner markers (red, blue, green and black) let the decoder find the code, its orientation and its grid size: 21, 33, 41, 57, 73, 97 or 129 cells.
+An RQR code is a square grid of 21 to 145 cells per side, in steps of 4, surrounded by a white quiet zone.
 
-The decoder corrects perspective and rotation, white-balances dim or tinted photos, and samples each cell. It learns where the camera put each colour level directly from the data cells, so phone tone curves and exposure do not throw it off. It then repairs damaged bytes. It then re-encodes the result to confirm it matches what was scanned. Codes made with the older v1 format (repeated backup copies instead of Reed-Solomon) still decode.
+1. **Encode the text.** It is converted to UTF-8 and stored in whichever mode is smallest: plain bytes, a built-in compression model for typical text and URLs (no table needed), or canonical Huffman with its own compact table. Any Unicode works, including emoji.
+2. **Protect it.** The bytes are split into Reed-Solomon blocks of up to 255 bytes. At least 25% of every block is parity, and any spare space becomes parity too. Blocks are interleaved, so a smudge is shared across all of them. A small meta block (version and data length) is stored at both ends.
+3. **Draw it.** Each data cell is one of 8 colours (red, green and blue each fully on or off, so 3 bits per cell). Around the data:
+   - **Three finder patterns** in the corners, like QR's: a 3×3 dark core, a light ring and a dark ring. They are found by brightness alone, so coloured light, tone curves and white balance don't affect detection.
+   - **Alignment patterns** at QR's positions for codes of 25×25 and up. They correct perspective, lens distortion and curved paper.
+   - **Format information:** grid size and palette mode in 15 black and white cells, protected by a BCH code and stored twice.
+   - **Palette blocks:** one cell of each of the 8 colours near each corner. The decoder compares data cells against colours measured in the same photo instead of assumed ones.
 
-The code lives in [`src/encoders/rqr/`](src/encoders/rqr/): `v1.encoder.ts`, `v1.decoder.ts`, `ecc.ts` (block layout) and `reedsolomon.ts`.
+The decoder binarizes the photo against local brightness and finds the finder patterns from their 1:1:3:1:1 runs. It fits perspective from the finders' edges and the alignment patterns, then reads and checks the format information. It classifies each cell against the palette, refined on the data itself and corrected for blur from neighbouring cells. Finally it repairs damaged bytes with Reed-Solomon.
+
+| File in [`src/encoders/rqr/`](src/encoders/rqr/) | Role |
+|---|---|
+| `encoder.ts` / `decoder.ts` | Text → grid / photo → text |
+| `layout.ts` | Where finders, alignment, format, palette and data cells go |
+| `detect.ts` | Binarization, finder and alignment detection, perspective maps |
+| `payload.ts` | Plain / built-in model / own-table Huffman encoding |
+| `formatInfo.ts` | BCH-protected format information |
+| `ecc.ts`, `reedsolomon.ts` | Error-correction layout and codec |
+| `render.ts` | Pixel-exact image with a quiet zone |
 
 ## Portal
 
@@ -73,7 +86,7 @@ This will create a `dist` folder with the optimized production build.
 npm test
 ```
 
-This runs the Vitest suites for Huffman coding, Reed-Solomon, scanner lock rules, and end-to-end RQR encode/decode. The end-to-end tests cover rotation, blur, noise, tinted lighting, damaged cells, and old v1 codes. They also use synthetic phone photos with perspective tilt, warm light, a dark desk, coloured clutter, and video-style 4:2:0 colour.
+This runs the Vitest suites for the layout, format information, payload modes, Reed-Solomon, scanner lock rules, and end-to-end encode/decode. The end-to-end tests cover rotation, blur, noise, tinted lighting and damaged cells. They also use synthetic phone photos with perspective tilt, warm light, glare, lens distortion, coloured clutter, video-style 4:2:0 colour, and dense codes.
 
 To deploy the application to GitHub Pages, run:
 

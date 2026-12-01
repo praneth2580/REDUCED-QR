@@ -1,45 +1,34 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Button } from './Button';
 import { RqrStats } from './RqrStats';
-import { encode } from '../encoders/rqr/v1.encoder';
+import { encode } from '../encoders/rqr/encoder';
 import { paintRqr, rqrLayout } from '../encoders/rqr/render';
 
 interface QrCodeProps {
   data: string;
-  version: number;
   width: number | undefined;
   height: number | undefined;
 }
 
-const versionWiseEncoders: Record<number, typeof encode> = {
-  1: encode,
-};
-
 export function QrCode({
   data,
-  version,
   width = 100,
   height = 100,
 }: QrCodeProps) {
   const canvasRef = useRef<HTMLCanvasElement>(null);
 
   const result = useMemo(() => {
-    if (!data || !version || !width || !height) {
+    if (!data || !width || !height) {
       return { kind: 'empty' as const };
     }
 
-    const encoder = versionWiseEncoders[version];
-    if (!encoder) {
-      return { kind: 'error' as const, message: `Unsupported RQR version ${version}.` };
-    }
-
     try {
-      return { kind: 'ok' as const, ...encoder(data) };
+      return { kind: 'ok' as const, ...encode(data) };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Failed to generate RQR code.';
       return { kind: 'error' as const, message };
     }
-  }, [data, version, width, height]);
+  }, [data, width, height]);
 
   const layout = useMemo(() => (result.kind === 'ok' ? rqrLayout(result.gridSize) : null), [result]);
 

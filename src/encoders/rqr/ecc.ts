@@ -1,7 +1,7 @@
 import { ReedSolomonError, RS_MAX_BLOCK, rsDecode, rsEncode } from './reedsolomon';
 
 /**
- * Byte layout of an error-corrected (v2) RQR code, filling every data cell of the grid:
+ * Byte layout of an RQR code's data area, filling every data cell of the grid:
  *
  *   [ meta block ][ interleaved data+parity blocks ... ][ meta block copy ]
  *
@@ -158,7 +158,7 @@ function readBody(bytes: Uint8Array, plan: EccBlock[]): { data: Uint8Array; corr
   return { data, corrected };
 }
 
-/** Reads and error-corrects the byte stream of a v2 code. Throws RqrEccError on failure. */
+/** Reads and error-corrects a code's byte stream. Throws RqrEccError on failure. */
 export function readEccBytes(bytes: Uint8Array, capacityBytes: number): EccReadResult {
   const bodyLen = bodyLength(capacityBytes);
   if (bytes.length < capacityBytes || bodyLen <= 0) {

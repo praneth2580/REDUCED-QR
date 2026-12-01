@@ -4,7 +4,7 @@ import { RqrStats } from '../components/RqrStats';
 import { rqrRedundancyLabel } from '../encoders/rqr/describe';
 import { RqrScanClient } from '../encoders/rqr/scanClient';
 import { asWebLink, emptyTracker, trackRead, type LockTracker } from '../encoders/rqr/scanLock';
-import { inspectRqrFrame, type RqrDecodeResult } from '../encoders/rqr/v1.decoder';
+import { inspectFrame, type RqrDecodeResult } from '../encoders/rqr/decoder';
 import { cropViewfinder } from '../encoders/rqr/viewfinder';
 
 /** Pause between frames once the worker answers; decoding itself sets the real pace. */
@@ -13,7 +13,6 @@ const FRAME_GAP_MS = 40;
 const IDLE_MS = 300;
 /** Largest frame sent to the decoder; smaller camera frames are used at their own size. */
 const MAX_FRAME_SIZE = 1024;
-const SCAN_INSETS = [0, 0.05, 0.1, 0.16, 0.22, 0.28];
 const MAX_LOGS = 150;
 const MISS_LOG_EVERY = 8;
 
@@ -48,10 +47,6 @@ function cameraErrorMessage(error: unknown): string {
 
 function formatNow(): string {
   return new Date().toLocaleTimeString();
-}
-
-function rgbLog(color: { r: number; g: number; b: number }): string {
-  return `${Math.round(color.r)}/${Math.round(color.g)}/${Math.round(color.b)}`;
 }
 
 async function fileToImageData(file: File, maxSide = 1024): Promise<ImageData> {
@@ -219,7 +214,7 @@ export default function QrLiveScanner() {
         return;
       }
 
-      const outcome = await getClient().decode(image, SCAN_INSETS);
+      const outcome = await getClient().decode(image);
       if (session !== sessionRef.current) return;
 
       decodeMsRef.current =
@@ -407,14 +402,15 @@ export default function QrLiveScanner() {
       pushLog('info', `${label} ${image.width}×${image.height}`);
 
       // Diagnostics for the dev console: why a still did or did not decode.
-      const inspect = inspectRqrFrame(image);
-      const { tl, tr, bl, br } = inspect.imageCorners;
-      pushLog('info', `Corners TL ${rgbLog(tl)} TR ${rgbLog(tr)} BL ${rgbLog(bl)} BR ${rgbLog(br)}`);
-      const best = [...inspect.sizes].sort((a, b) => a.score - b.score)[0];
-      if (best) pushLog('info', `Best grid guess ${best.gridSize}×${best.gridSize} (score ${best.score.toFixed(0)})`);
+      const inspect = inspectFrame(image);
+      pushLog(
+        'info',
+        `Finder patterns ${inspect.finders}, candidate codes ${inspect.triples}` +
+          (inspect.estimatedSize ? `, about ${inspect.estimatedSize}×${inspect.estimatedSize}` : '')
+      );
 
       const session = ++sessionRef.current;
-      const outcome = await getClient().decode(image, SCAN_INSETS);
+      const outcome = await getClient().decode(image);
       if (session !== sessionRef.current) return;
       if (outcome.ok) {
         accept(outcome.result, `Decoded still in ${Math.round(outcome.ms)} ms`);

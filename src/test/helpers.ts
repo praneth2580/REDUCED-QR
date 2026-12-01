@@ -1,5 +1,5 @@
 import { hexToRgb } from '../encoders/utils';
-import { isDataCell } from '../encoders/rqr/geometry';
+import { layoutFor } from '../encoders/rqr/layout';
 
 export type Image = { width: number; height: number; data: Uint8ClampedArray };
 
@@ -90,7 +90,7 @@ export function boxBlur(image: Image, radius: number): Image {
 export function damageCells(grid: string[][], fraction: number, random: () => number): string[][] {
   const n = grid.length;
   const cells: Array<[number, number]> = [];
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (isDataCell(r, c, n)) cells.push([r, c]);
+  for (const index of layoutFor(n).dataCells) cells.push([Math.floor(index / n), index % n]);
   const out = grid.map((row) => [...row]);
   const count = Math.round(cells.length * fraction);
   for (let i = 0; i < count; i++) {
@@ -145,6 +145,8 @@ export type CameraShotOptions = {
   exposure?: number;
   /** Additive light hotspot (glare) at a point, with a radius in pixels and strength 0..1. */
   glare?: { x: number; y: number; radius: number; strength: number };
+  /** Lens barrel distortion strength (0.03 = 3% at the frame corners). */
+  barrel?: number;
 };
 
 /**
@@ -186,9 +188,19 @@ export function cameraShot(grid: string[][], options: CameraShotOptions = {}): I
   const data = new Uint8ClampedArray(size * size * 4);
   for (let y = 0; y < size; y++) {
     for (let x = 0; x < size; x++) {
-      const w = H[6] * x + H[7] * y + 1;
-      const u = (H[0] * x + H[1] * y + H[2]) / w;
-      const v = (H[3] * x + H[4] * y + H[5]) / w;
+      let sx = x;
+      let sy = y;
+      if (options.barrel) {
+        const half = size / 2;
+        const dx = (x - half) / half;
+        const dy = (y - half) / half;
+        const f = 1 + options.barrel * (dx * dx + dy * dy);
+        sx = half + dx * f * half;
+        sy = half + dy * f * half;
+      }
+      const w = H[6] * sx + H[7] * sy + 1;
+      const u = (H[0] * sx + H[1] * sy + H[2]) / w;
+      const v = (H[3] * sx + H[4] * sy + H[5]) / w;
       let c: number[];
       if (u >= 0 && u < 1 && v >= 0 && v < 1) {
         const { r, g, b: bl } = hexToRgb(grid[Math.floor(v * n)][Math.floor(u * n)]);

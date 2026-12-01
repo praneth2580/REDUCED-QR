@@ -1,19 +1,15 @@
-import type { RqrDecodeResult } from './v1.decoder';
-import { V2_VERSION } from './v1.format';
-
-/** v1 codes have no checksum, so a weak read must repeat before it is trusted. */
-export const V1_MATCHES_TO_LOCK = 2;
-const V1_INSTANT_AGREEMENT = 0.93;
+import type { RqrDecodeResult } from './decoder';
 
 export type LockTracker = { text: string; matches: number };
 
 export const emptyTracker: LockTracker = { text: '', matches: 0 };
 
-/** How many identical reads in a row a result needs before the scanner accepts it. */
+/**
+ * Reads needed before the scanner accepts a result. Every RQR v3 read has passed
+ * Reed-Solomon error correction (and a format check), so a single read is conclusive.
+ */
 export function readsNeeded(result: RqrDecodeResult): number {
-  // v2 is verified by Reed-Solomon and by re-encoding, so one read is already conclusive.
-  if (result.version === V2_VERSION) return 1;
-  return (result.agreement ?? 0) >= V1_INSTANT_AGREEMENT ? 1 : V1_MATCHES_TO_LOCK;
+  return result.version >= 3 ? 1 : 2;
 }
 
 /** Feeds one successful read into the tracker; `locked` says whether to accept it now. */
