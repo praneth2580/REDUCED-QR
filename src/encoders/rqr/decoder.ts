@@ -36,12 +36,12 @@ export type RqrDecodeResult = {
   corrected: number;
 };
 
-type RGB = [number, number, number];
+export type RGB = [number, number, number];
 
 /** Reads cell colours for a symbol of a given size. dx/dy shift the sample within the cell. */
 export type CellReader = (row: number, col: number, dx?: number, dy?: number) => RGB;
 
-const luma = ([r, g, b]: RGB) => 0.299 * r + 0.587 * g + 0.114 * b;
+export const luma = ([r, g, b]: RGB) => 0.299 * r + 0.587 * g + 0.114 * b;
 
 /** Side of a colour-calibration tile, in cells. */
 const LEVEL_TILE_CELLS = 24;
@@ -52,7 +52,7 @@ const EQUALIZER_ITERATIONS = 3;
 /** Alignment patterns beyond this row and column are off the finder edges (perspective-safe). */
 const INTERIOR_FROM = 10;
 
-function nearest(colour: ArrayLike<number>, centres: ArrayLike<number>[]): number {
+export function nearest(colour: ArrayLike<number>, centres: ArrayLike<number>[]): number {
   let best = 0;
   let bestDistance = Infinity;
   for (let k = 0; k < centres.length; k++) {
@@ -67,7 +67,7 @@ function nearest(colour: ArrayLike<number>, centres: ArrayLike<number>[]): numbe
 
 // ---------- reading a symbol, independent of where the colours come from ----------
 
-function readFormat(size: number, cell: CellReader): ReturnType<typeof decodeFormatSoft> {
+export function readFormat(size: number, cell: CellReader): ReturnType<typeof decodeFormatSoft> {
   const layout = layoutFor(size);
   // Black/white references from the top-left finder: its core is dark, its ring light.
   const darkRef = [cell(3, 3), cell(2, 2), cell(4, 4)].map(luma).sort((a, b) => a - b)[1];
@@ -222,7 +222,7 @@ function equalize(
   return result;
 }
 
-function readSymbol(size: number, cell: CellReader, dx = 0, dy = 0): RqrDecodeResult {
+export function readSymbol(size: number, cell: CellReader, dx = 0, dy = 0): RqrDecodeResult {
   const layout = layoutFor(size);
   const format = readFormat(size, cell);
   if (!format) throw new Error('Could not read the RQR format information.');
@@ -254,7 +254,7 @@ function readSymbol(size: number, cell: CellReader, dx = 0, dy = 0): RqrDecodeRe
   };
 }
 
-class SizeMismatch extends Error {
+export class SizeMismatch extends Error {
   size: number;
   constructor(size: number) {
     super(`Format information says ${size}×${size}.`);
@@ -277,7 +277,7 @@ export function decodeFromGrid(grid: string[][]): RqrDecodeResult {
 // ---------- reading from a photo ----------
 
 /** Per-channel median of a 3×3 sample grid spanning the middle 40% of a cell. */
-function cellSampler(image: PixelBuffer, map: Transform): CellReader {
+export function cellSampler(image: PixelBuffer, map: Transform): CellReader {
   const { width, height, data } = image;
   const r = new Float64Array(9);
   const g = new Float64Array(9);
@@ -316,7 +316,7 @@ function finderCentres(size: number): Point[] {
  * for a small search window. Whatever the perspective map cannot explain (lens
  * distortion, curved paper) is measured at each alignment pattern and interpolated.
  */
-function buildTransform(
+export function buildTransform(
   binary: ReturnType<typeof binarize>,
   triple: FinderTriple,
   size: number,
@@ -434,7 +434,7 @@ function buildTransform(
   };
 }
 
-function estimateSize(triple: FinderTriple): number {
+export function estimateSize(triple: FinderTriple): number {
   // Under perspective the module size changes across the code, so each side uses the
   // average of the two finders at its ends rather than one global module size.
   const across = Math.hypot(triple.tr.x - triple.tl.x, triple.tr.y - triple.tl.y) / ((triple.tl.module + triple.tr.module) / 2) + 7;
@@ -443,7 +443,7 @@ function estimateSize(triple: FinderTriple): number {
 }
 
 /** Size guesses nearest the estimate first. */
-function sizeGuesses(estimate: number): number[] {
+export function sizeGuesses(estimate: number): number[] {
   return [...SIZES].sort((a, b) => Math.abs(a - estimate) - Math.abs(b - estimate)).slice(0, 4);
 }
 
@@ -471,7 +471,18 @@ export function inspectFrame(image: PixelBuffer): FrameInspection {
   };
 }
 
+/** Reads a symbol of a known size through a cell reader; throws if it can't. */
+export type SymbolReader<T> = (size: number, cell: CellReader, dx: number, dy: number) => T;
+
 export function decodeFromImageData(image: PixelBuffer): RqrDecodeResult {
+  return decodeImageWith(image, readSymbol);
+}
+
+/**
+ * Finds a symbol in a photo and reads it with `reader`. Detection, geometry and sampling
+ * are format-independent; experimental formats plug in their own reader.
+ */
+export function decodeImageWith<T>(image: PixelBuffer, reader: SymbolReader<T>): T {
   if (image.width < MIN_SIZE || image.height < MIN_SIZE) {
     throw new Error('Image is too small to contain an RQR code.');
   }
@@ -485,8 +496,8 @@ export function decodeFromImageData(image: PixelBuffer): RqrDecodeResult {
     const candidates = findFinderCandidates(binary);
     finderCount = Math.max(finderCount, candidates.length);
     for (const triple of selectFinderTriples(candidates)) {
-      const result = decodeTriple(image, binary, triple);
-      if ('text' in result) return result;
+      const result = decodeTriple(image, binary, triple, reader);
+      if (!(result instanceof Error)) return result;
       lastError = result;
     }
   }
@@ -497,7 +508,12 @@ export function decodeFromImageData(image: PixelBuffer): RqrDecodeResult {
 const BINARIZATIONS: Array<{ threshold?: number; window?: number }> = [{}, { threshold: 1, window: 1 / 8 }];
 
 /** Tries every plausible size and sampling offset for one finder triple. */
-function decodeTriple(image: PixelBuffer, binary: ReturnType<typeof binarize>, triple: FinderTriple): RqrDecodeResult | Error {
+function decodeTriple<T>(
+  image: PixelBuffer,
+  binary: ReturnType<typeof binarize>,
+  triple: FinderTriple,
+  reader: SymbolReader<T>
+): T | Error {
   let lastError: Error = new Error('Could not decode RQR code.');
   const tried = new Set<number>();
   const queue = sizeGuesses(estimateSize(triple));
@@ -514,7 +530,7 @@ function decodeTriple(image: PixelBuffer, binary: ReturnType<typeof binarize>, t
       const cell = cellSampler(image, map);
       for (const [dx, dy] of SAMPLE_SHIFTS) {
         try {
-          return readSymbol(size, cell, dx, dy);
+          return reader(size, cell, dx, dy);
         } catch (error) {
           if (error instanceof SizeMismatch) {
             // The format strip is readable and names a different size: go straight there.

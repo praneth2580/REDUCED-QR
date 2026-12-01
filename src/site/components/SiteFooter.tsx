@@ -62,7 +62,11 @@ export function SiteFooter() {
       </Container>
       <div className='border-t border-slate-200'>
         <Container className='py-6 text-xs text-slate-500'>
-          RQR format v3 · {new Date().getFullYear()}
+          {/* Hidden entry to the developer workbench: looks like plain text. */}
+          <Link to='/dev' className='cursor-default text-inherit no-underline'>
+            RQR format v3
+          </Link>{' '}
+          · {new Date().getFullYear()}
         </Container>
       </div>
     </footer>

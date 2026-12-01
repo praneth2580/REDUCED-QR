@@ -8,8 +8,11 @@ export type ScanRequest = {
   buffer: ArrayBuffer;
 };
 
+/** A decoded code; dev decoders also say which format it was. */
+export type ScanResult = RqrDecodeResult & { formatLabel?: string };
+
 export type ScanOutcome =
-  | { ok: true; result: RqrDecodeResult; ms: number }
+  | { ok: true; result: ScanResult; ms: number }
   | { ok: false; error: string; ms: number };
 
 /** Worker → main thread. */

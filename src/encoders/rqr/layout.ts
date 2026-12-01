@@ -71,10 +71,19 @@ export function alignmentLattice(size: number): number[] {
   return positions;
 }
 
-const layoutCache = new Map<number, Layout>();
+/** Shape of each palette reference block (v3: 2×4 = the 8 colours). */
+export type PaletteBlockShape = { rows: number; cols: number };
+const V3_PALETTE_BLOCK: PaletteBlockShape = { rows: 2, cols: 4 };
 
-export function layoutFor(size: number): Layout {
-  const cached = layoutCache.get(size);
+const layoutCache = new Map<string, Layout>();
+
+/**
+ * Layout for a grid size. `paletteBlock` lets experimental formats use larger palette
+ * reference blocks; the default is v3's 2×4, and v3 always uses the default.
+ */
+export function layoutFor(size: number, paletteBlock: PaletteBlockShape = V3_PALETTE_BLOCK): Layout {
+  const key = `${size}:${paletteBlock.rows}x${paletteBlock.cols}`;
+  const cached = layoutCache.get(key);
   if (cached) return cached;
   sizeIndexOf(size);
 
@@ -132,13 +141,14 @@ export function layoutFor(size: number): Layout {
   // Palette reference blocks near each corner.
   const paletteBlocks: Array<[number, number]> = [
     [9, 9],
-    [9, size - 4],
-    [size - 2, 9],
-    [size - 2, size - 4],
+    [9, size - paletteBlock.cols],
+    [size - paletteBlock.rows, 9],
+    [size - paletteBlock.rows, size - paletteBlock.cols],
   ];
+  const blockCells = paletteBlock.rows * paletteBlock.cols;
   paletteBlocks.forEach(([top, left], copy) => {
-    for (let colour = 0; colour < 8; colour++) {
-      set(top + (colour >> 2), left + (colour & 3), CellKind.Palette, copy * 8 + colour);
+    for (let colour = 0; colour < blockCells; colour++) {
+      set(top + Math.floor(colour / paletteBlock.cols), left + (colour % paletteBlock.cols), CellKind.Palette, copy * blockCells + colour);
     }
   });
 
@@ -151,7 +161,7 @@ export function layoutFor(size: number): Layout {
   }
 
   const layout = { size, kinds, detail, dataCells, alignments, alignmentLattice: lattice, paletteBlocks, formatCells };
-  layoutCache.set(size, layout);
+  layoutCache.set(key, layout);
   return layout;
 }
 

@@ -1,9 +1,19 @@
-import type { ScanOutcome, ScanResponse } from './scan.protocol';
+import type { ScanOutcome, ScanResponse, ScanResult } from './scan.protocol';
 import { decodeFromImageData } from './decoder';
 
 export type { ScanOutcome };
 
 type Pixels = { width: number; height: number; data: Uint8ClampedArray };
+
+export type ScanClientOptions = {
+  /** Creates the decode worker (default: the public v3 worker). */
+  createWorker?: () => Worker;
+  /** Main-thread decoder used when workers are unavailable (default: v3). */
+  decodeHere?: (image: Pixels) => ScanResult;
+};
+
+const defaultWorker = () =>
+  new Worker(new URL('./scan.worker.ts', import.meta.url), { type: 'module' });
 
 /**
  * Sends frames to the decode worker, one at a time. Falls back to decoding on the main
@@ -15,12 +25,14 @@ export class RqrScanClient {
   private nextId = 1;
   private disposed = false;
   private readonly onWorkerFailure?: (reason: string) => void;
+  private readonly decodeOnMainThread: (image: Pixels) => ScanResult;
 
-  constructor(onWorkerFailure?: (reason: string) => void) {
+  constructor(onWorkerFailure?: (reason: string) => void, options: ScanClientOptions = {}) {
     this.onWorkerFailure = onWorkerFailure;
+    this.decodeOnMainThread = options.decodeHere ?? decodeFromImageData;
     if (typeof Worker === 'undefined') return;
     try {
-      this.worker = new Worker(new URL('./scan.worker.ts', import.meta.url), { type: 'module' });
+      this.worker = (options.createWorker ?? defaultWorker)();
       this.worker.onmessage = (event: MessageEvent<ScanResponse>) => {
         const { id, ...outcome } = event.data;
         const resolve = this.pending.get(id);
@@ -79,7 +91,7 @@ export class RqrScanClient {
       setTimeout(() => {
         const started = performance.now();
         try {
-          const result = decodeFromImageData(image);
+          const result = this.decodeOnMainThread(image);
           resolve({ ok: true, result, ms: performance.now() - started });
         } catch (error) {
           const message = error instanceof Error ? error.message : String(error);

@@ -4,7 +4,8 @@ import { ResultStats } from '../site/components/ResultStats';
 import { rqrRedundancyLabel } from '../encoders/rqr/describe';
 import { RqrScanClient } from '../encoders/rqr/scanClient';
 import { asWebLink, emptyTracker, trackRead, type LockTracker } from '../encoders/rqr/scanLock';
-import { inspectFrame, type RqrDecodeResult } from '../encoders/rqr/decoder';
+import { inspectFrame } from '../encoders/rqr/decoder';
+import type { ScanResult } from '../encoders/rqr/scan.protocol';
 import { cropViewfinder } from '../encoders/rqr/viewfinder';
 
 /** Pause between frames once the worker answers; decoding itself sets the real pace. */
@@ -57,7 +58,20 @@ function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
 
-export default function QrLiveScanner() {
+type ScannerProps = {
+  /** Builds the decode client (default: the public v3 client). */
+  createClient?: (onWorkerFailure: (reason: string) => void) => RqrScanClient;
+  /** Open the camera as soon as the scanner appears (default true). */
+  autoStart?: boolean;
+  /** Show the debug log from the start (default false). */
+  debugOpen?: boolean;
+};
+
+export default function QrLiveScanner({
+  createClient,
+  autoStart = true,
+  debugOpen = false,
+}: ScannerProps = {}) {
   const videoRef = useRef<HTMLVideoElement>(null);
   /** The visible square. Frames are cropped to it, so codes outside the guides still scan. */
   const frameRef = useRef<HTMLDivElement>(null);
@@ -84,9 +98,9 @@ export default function QrLiveScanner() {
   const [phase, setPhase] = useState<Phase>('idle');
   const [status, setStatus] = useState('Start the camera to scan');
   const [error, setError] = useState('');
-  const [result, setResult] = useState<RqrDecodeResult | null>(null);
+  const [result, setResult] = useState<ScanResult | null>(null);
   const [logs, setLogs] = useState<DevLogEntry[]>([]);
-  const [consoleOpen, setConsoleOpen] = useState(false);
+  const [consoleOpen, setConsoleOpen] = useState(debugOpen);
   const [stillPreview, setStillPreview] = useState('');
   const [cameras, setCameras] = useState<MediaDeviceInfo[]>([]);
   const [torchAvailable, setTorchAvailable] = useState(false);
@@ -144,9 +158,9 @@ export default function QrLiveScanner() {
 
   const getClient = useCallback(() => {
     if (!clientRef.current) {
-      clientRef.current = new RqrScanClient((reason) =>
-        pushLog('warn', `Decode worker unavailable (${reason}); decoding on the main thread`)
-      );
+      const onFailure = (reason: string) =>
+        pushLog('warn', `Decode worker unavailable (${reason}); decoding on the main thread`);
+      clientRef.current = createClient ? createClient(onFailure) : new RqrScanClient(onFailure);
       pushLog(
         'info',
         clientRef.current.usesWorker
@@ -155,10 +169,10 @@ export default function QrLiveScanner() {
       );
     }
     return clientRef.current;
-  }, [pushLog]);
+  }, [createClient, pushLog]);
 
   const accept = useCallback(
-    (decoded: RqrDecodeResult, source: string) => {
+    (decoded: ScanResult, source: string) => {
       setResult(decoded);
       setError('');
       setPhase('locked');
@@ -167,7 +181,7 @@ export default function QrLiveScanner() {
       if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(60);
       pushLog(
         'ok',
-        `${source}: v${decoded.version} ${decoded.gridSize}×${decoded.gridSize} ${rqrRedundancyLabel(decoded)}${decoded.corrected ? `, repaired ${decoded.corrected} bytes` : ''}`
+        `${source}: ${decoded.formatLabel ?? `v${decoded.version}`} ${decoded.gridSize}×${decoded.gridSize} ${rqrRedundancyLabel(decoded)}${decoded.corrected ? `, repaired ${decoded.corrected} bytes` : ''}`
       );
     },
     [pushLog]
@@ -430,13 +444,13 @@ export default function QrLiveScanner() {
   };
 
   useEffect(() => {
-    void startCamera();
+    if (autoStart) void startCamera();
     return () => {
       stopCamera();
       clientRef.current?.dispose();
       clientRef.current = null;
     };
-  }, [startCamera, stopCamera]);
+  }, [autoStart, startCamera, stopCamera]);
 
   useEffect(() => {
     return () => {
@@ -602,6 +616,12 @@ export default function QrLiveScanner() {
                     </a>
                   )}
                 </div>
+                {result.formatLabel && (
+                  <p className='text-sm text-slate-600'>
+                    Format:{' '}
+                    <span className='font-semibold text-slate-900'>{result.formatLabel}</span>
+                  </p>
+                )}
                 <ResultStats result={result} />
               </div>
             )}
