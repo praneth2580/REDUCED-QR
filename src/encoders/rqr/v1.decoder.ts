@@ -1,8 +1,9 @@
 import { colorDecoder } from '../color.encoders';
 import { decompactCodes, huffmanDecode } from '../huffman.encoders';
-import { binaryToAscii, bitsToUint, hexToRgb, padBits, rgbDistance, rgbToHex } from '../utils';
-import { encode } from './v1.encoder';
-import { unwarpRqr } from './perspective';
+import { binaryToAscii, bitsToBytes, bitsToUint, bytesToBits, hexToRgb, padBits, rgbDistance, rgbToHex } from '../utils';
+import { RqrEccError, readEccBytes } from './ecc';
+import { capacityBytes, encode, encodeLegacyV1 } from './v1.encoder';
+import { unwarpRqr, unwarpRqrCandidates } from './perspective';
 import {
   calculateMarkers,
   countDataCells,
@@ -15,6 +16,7 @@ import {
   HEADER_LENGTH_BITS,
   PAYLOAD_LENGTH_BITS,
   V1_VERSION,
+  V2_VERSION,
   VERSION_BITS,
 } from './v1.format';
 
@@ -33,6 +35,10 @@ export type RqrDecodeResult = {
   backupLevel: number;
   detectScore?: number;
   agreement?: number;
+  /** v2 only: bytes repaired by Reed-Solomon while decoding. */
+  corrected?: number;
+  /** v2 only: fraction of bytes that could be corrupted and still decode. */
+  recoverable?: number;
 };
 
 type ParsedPrimary = {
@@ -46,6 +52,8 @@ type ParsedPrimary = {
 const BIT_SIZE = v1Info.bitSize;
 const MAX_HEADER_BYTES = 2048;
 const MIN_CELL_AGREEMENT = 0.78;
+// v2 codes are already validated by Reed-Solomon, so damaged cells only need a sanity floor.
+const MIN_CELL_AGREEMENT_ECC = 0.5;
 const MAX_DETECT_SCORE = 95;
 const SAMPLE_SHIFTS: Array<[number, number]> = [
   [0, 0],
@@ -100,16 +108,21 @@ function sampleCell(
   const cx = (col + 0.5 + shiftX) * cellWidth;
   const cy = (row + 0.5 + shiftY) * cellHeight;
   const radius = Math.max(1, Math.floor(Math.min(cellWidth, cellHeight) * 0.22));
+  // Reads channels directly (no object per pixel) — this is the decoder's hottest loop.
+  const source = image.data;
+  const maxX = image.width - 1;
+  const maxY = image.height - 1;
   let r = 0;
   let g = 0;
   let b = 0;
   let count = 0;
   for (let dy = -radius; dy <= radius; dy++) {
+    const row = clamp(Math.round(cy + dy), 0, maxY) * image.width;
     for (let dx = -radius; dx <= radius; dx++) {
-      const pixel = getPixel(image, cx + dx, cy + dy);
-      r += pixel.r;
-      g += pixel.g;
-      b += pixel.b;
+      const index = (row + clamp(Math.round(cx + dx), 0, maxX)) * 4;
+      r += source[index];
+      g += source[index + 1];
+      b += source[index + 2];
       count++;
     }
   }
@@ -299,15 +312,21 @@ export function sampleImageToGrid(
 }
 
 function cropRect(image: PixelBuffer, x0: number, y0: number, width: number, height: number): PixelBuffer {
+  // Copies raw channel values without a per-pixel object: this runs on every scan inset of
+  // every camera frame, and the object-per-pixel version could stay unoptimised in V8.
   const data = new Uint8ClampedArray(width * height * 4);
+  const source = image.data;
+  const maxX = image.width - 1;
+  const maxY = image.height - 1;
   for (let y = 0; y < height; y++) {
+    const sourceRow = clamp(Math.round(y0 + y), 0, maxY) * image.width;
     for (let x = 0; x < width; x++) {
-      const pixel = getPixel(image, x0 + x, y0 + y);
-      const index = (y * width + x) * 4;
-      data[index] = pixel.r;
-      data[index + 1] = pixel.g;
-      data[index + 2] = pixel.b;
-      data[index + 3] = 255;
+      const from = (sourceRow + clamp(Math.round(x0 + x), 0, maxX)) * 4;
+      const to = (y * width + x) * 4;
+      data[to] = source[from];
+      data[to + 1] = source[from + 1];
+      data[to + 2] = source[from + 2];
+      data[to + 3] = 255;
     }
   }
   return { width, height, data };
@@ -431,6 +450,7 @@ function decodeExactFrame(image: PixelBuffer): RqrDecodeResult {
     try {
       const decoded = decodeFromGrid(sampleImageToGrid(image, detected.gridSize, shiftX, shiftY));
       const candidate = { ...decoded, detectScore: detected.score };
+      if (candidate.version === V2_VERSION) return candidate;
       if (!best || (candidate.agreement ?? 0) > (best.agreement ?? 0)) {
         best = candidate;
       }
@@ -450,11 +470,11 @@ function readBits(bits: string, offset: number, width: number): string {
   return bits.slice(offset, offset + width);
 }
 
-function parsePrimary(bits: string, expectedGridSize?: number): ParsedPrimary {
+function parsePrimary(bits: string, expectedGridSize?: number, expectedVersion = V1_VERSION): ParsedPrimary {
   let offset = 0;
   const version = bitsToUint(readBits(bits, offset, VERSION_BITS));
   offset += VERSION_BITS;
-  if (version !== V1_VERSION) {
+  if (version !== expectedVersion) {
     throw new Error(`Unsupported RQR version ${version}.`);
   }
 
@@ -515,7 +535,11 @@ function majorityVote(rawBits: string, primaryLen: number): string {
   return voted.join('');
 }
 
-function finishDecode(parsed: ParsedPrimary, cellsAvailable: number): RqrDecodeResult {
+function finishDecode(
+  parsed: ParsedPrimary,
+  cellsAvailable: number,
+  ecc?: { corrected: number; recoverable: number }
+): RqrDecodeResult {
   const codes = decompactCodes(parsed.header);
   if (!Object.keys(codes).length) {
     throw new Error('RQR Huffman table is empty.');
@@ -533,10 +557,35 @@ function finishDecode(parsed: ParsedPrimary, cellsAvailable: number): RqrDecodeR
     cellsUsed,
     cellsAvailable,
     backupLevel: cellsAvailable / cellsUsed,
+    ...ecc,
   };
 }
 
+function decodeEccBits(rawBits: string, gridSize: number): RqrDecodeResult {
+  const capacity = capacityBytes(gridSize);
+  const ecc = readEccBytes(bitsToBytes(rawBits.slice(0, capacity * 8)), capacity);
+  if (ecc.version !== V2_VERSION) {
+    throw new RqrEccError(`Unsupported RQR version ${ecc.version}.`, true);
+  }
+  const parsed = parsePrimary(bytesToBits(ecc.data), gridSize, V2_VERSION);
+  return finishDecode(parsed, countDataCells(gridSize), {
+    corrected: ecc.corrected,
+    recoverable: ecc.recoverable,
+  });
+}
+
 function decodeRawBits(rawBits: string, gridSize: number): RqrDecodeResult {
+  try {
+    return decodeEccBits(rawBits, gridSize);
+  } catch (error) {
+    // Only fall back to v1 when no v2 meta block was found. Anything else means this is
+    // a v2 code (the meta block decoded), and its error is the useful one to report.
+    if (!(error instanceof RqrEccError) || error.metaFound) throw error;
+  }
+  return decodeLegacyBits(rawBits, gridSize);
+}
+
+function decodeLegacyBits(rawBits: string, gridSize: number): RqrDecodeResult {
   const cellsAvailable = countDataCells(gridSize);
   const errors: string[] = [];
   const tryFinish = (parsed: ParsedPrimary) => finishDecode(parsed, cellsAvailable);
@@ -599,17 +648,84 @@ export function decodeFromGrid(grid: string[][]): RqrDecodeResult {
   }
 
   const result = decodeRawBits(colorDecoder(dataColors, BIT_SIZE), gridSize);
-  const encoded = encode(result.text);
+  const encoded = result.version === V2_VERSION ? encode(result.text) : encodeLegacyV1(result.text);
   if (encoded.gridSize !== gridSize) {
     throw new Error(
       `Decoded text does not match this RQR grid (${encoded.gridSize} vs ${gridSize}).`
     );
   }
   const agreement = dataCellAgreement(grid, encoded.grid);
-  if (agreement < MIN_CELL_AGREEMENT) {
+  const minAgreement = result.version === V2_VERSION ? MIN_CELL_AGREEMENT_ECC : MIN_CELL_AGREEMENT;
+  if (agreement < minAgreement) {
     throw new Error(`RQR cell agreement too low (${Math.round(agreement * 100)}%).`);
   }
   return { ...result, agreement };
+}
+
+const LEVEL_LOW_PERCENTILE = 0.01;
+const LEVEL_HIGH_PERCENTILE = 0.99;
+
+/**
+ * Per-channel white balance + contrast stretch. Dim photos and photos under coloured light
+ * (warm bulbs, shade) shift every channel differently, which breaks both the finder colour
+ * checks and the 4-level channel quantisation. Mapping each channel's 1st..99th percentile
+ * onto 0..255 makes the code's white border white and its black marker black again.
+ * Returns null when the image is already well balanced, so normal photos pay nothing.
+ */
+export function autoLevels(image: PixelBuffer): PixelBuffer | null {
+  const histograms = [new Uint32Array(256), new Uint32Array(256), new Uint32Array(256)];
+  const pixelCount = image.width * image.height;
+  const step = Math.max(1, Math.floor(pixelCount / 40000));
+  let samples = 0;
+  for (let i = 0; i < pixelCount; i += step) {
+    const offset = i * 4;
+    for (let c = 0; c < 3; c++) histograms[c][Math.round(image.data[offset + c])]++;
+    samples++;
+  }
+
+  const percentile = (histogram: Uint32Array, fraction: number) => {
+    const target = samples * fraction;
+    let total = 0;
+    for (let v = 0; v < 256; v++) {
+      total += histogram[v];
+      if (total >= target) return v;
+    }
+    return 255;
+  };
+  const lows = histograms.map((h) => percentile(h, LEVEL_LOW_PERCENTILE));
+  const highs = histograms.map((h) => percentile(h, LEVEL_HIGH_PERCENTILE));
+
+  const tinted = Math.max(...highs) - Math.min(...highs) > 20;
+  const dim = Math.min(...highs) < 215;
+  const lifted = Math.max(...lows) > 45;
+  if (!tinted && !dim && !lifted) return null;
+  if (highs.some((high, c) => high - lows[c] < 40)) return null;
+
+  const luts = lows.map((low, c) => {
+    const lut = new Uint8ClampedArray(256);
+    const span = highs[c] - low;
+    for (let v = 0; v < 256; v++) lut[v] = ((v - low) / span) * 255;
+    return lut;
+  });
+
+  const data = new Uint8ClampedArray(pixelCount * 4);
+  for (let i = 0; i < pixelCount; i++) {
+    const offset = i * 4;
+    for (let c = 0; c < 3; c++) data[offset + c] = luts[c][Math.round(image.data[offset + c])];
+    data[offset + 3] = 255;
+  }
+  return { width: image.width, height: image.height, data };
+}
+
+function candidateFrames(image: PixelBuffer): PixelBuffer[] {
+  const frames: PixelBuffer[] = [...unwarpRqrCandidates(image)];
+  const content = contentFrame(image);
+  if (content) frames.push(content);
+  const square = ensureSquare(image);
+  if (!content || content.width !== square.width || content.height !== square.height) {
+    frames.push(square);
+  }
+  return frames;
 }
 
 export function decodeFromImageData(
@@ -620,15 +736,9 @@ export function decodeFromImageData(
     throw new Error('Image is too small to contain an RQR code.');
   }
 
-  const frames: PixelBuffer[] = [];
-  const warped = unwarpRqr(image);
-  if (warped) frames.push(warped);
-  const content = contentFrame(image);
-  if (content) frames.push(content);
-  const square = ensureSquare(image);
-  if (!content || content.width !== square.width || content.height !== square.height) {
-    frames.push(square);
-  }
+  // Colour-corrected frames go first when the image needs it; originals stay as a fallback.
+  const balanced = autoLevels(image);
+  const frames = [...(balanced ? candidateFrames(balanced) : []), ...candidateFrames(image)];
 
   const insets = options?.insets ?? [0, 0.05, 0.1, 0.16, 0.22, 0.28];
   let lastError: Error | null = null;
@@ -647,6 +757,8 @@ export function decodeFromImageData(
         ) {
           best = decoded;
         }
+        // A v2 result already passed Reed-Solomon and the re-encode check, so it is final.
+        if (decoded.version === V2_VERSION) return decoded;
         if ((decoded.agreement ?? 0) >= 0.9 && (decoded.detectScore ?? 999) <= 55) {
           return decoded;
         }

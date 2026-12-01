@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { RqrStats } from '../components/RqrStats';
 import { decodeFromImageSource, type RqrDecodeResult } from '../encoders/rqr/v1.decoder';
 
 function QrDecoder() {
@@ -84,16 +85,7 @@ function QrDecoder() {
                 <div className='bg-gray-50 p-3 rounded-md border border-gray-200 min-h-[8rem]'>
                   <p className='text-gray-800 break-all whitespace-pre-wrap'>{result.text}</p>
                 </div>
-                <div className='flex gap-2 justify-center items-center text-gray-700'>
-                  <p className='w-fit'>v{result.version}</p>
-                  <p className='w-fit'>
-                    {result.gridSize}x{result.gridSize}
-                  </p>
-                  <p className='w-fit'>
-                    {result.cellsUsed}/{result.cellsAvailable} cells
-                  </p>
-                  <p className='w-fit'>backup {result.backupLevel.toFixed(2)}×</p>
-                </div>
+                <RqrStats {...result} />
               </div>
             )}
           </div>

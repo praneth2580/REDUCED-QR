@@ -26,26 +26,37 @@ function getPixel(image: PixelBuffer, x: number, y: number): RGB {
   return { r: image.data[index], g: image.data[index + 1], b: image.data[index + 2] };
 }
 
-function sampleBilinear(image: PixelBuffer, x: number, y: number): RGB {
-  if (x < 0 || y < 0 || x >= image.width - 1 || y >= image.height - 1) {
-    return getPixel(image, x, y);
+/**
+ * Bilinear sample written straight into `out` at `index` (RGB + opaque alpha). No objects
+ * are allocated, since the warp calls this for every output pixel of every scan attempt.
+ */
+function sampleBilinearInto(image: PixelBuffer, x: number, y: number, out: Uint8ClampedArray, index: number) {
+  const source = image.data;
+  const width = image.width;
+  if (x < 0 || y < 0 || x >= width - 1 || y >= image.height - 1) {
+    const px = clamp(Math.round(x), 0, width - 1);
+    const py = clamp(Math.round(y), 0, image.height - 1);
+    const from = (py * width + px) * 4;
+    out[index] = source[from];
+    out[index + 1] = source[from + 1];
+    out[index + 2] = source[from + 2];
+    out[index + 3] = 255;
+    return;
   }
   const x0 = Math.floor(x);
   const y0 = Math.floor(y);
-  const x1 = x0 + 1;
-  const y1 = y0 + 1;
   const fx = x - x0;
   const fy = y - y0;
-  const a = getPixel(image, x0, y0);
-  const b = getPixel(image, x1, y0);
-  const c = getPixel(image, x0, y1);
-  const d = getPixel(image, x1, y1);
-  const mix = (p: number, q: number, t: number) => p * (1 - t) + q * t;
-  return {
-    r: mix(mix(a.r, b.r, fx), mix(c.r, d.r, fx), fy),
-    g: mix(mix(a.g, b.g, fx), mix(c.g, d.g, fx), fy),
-    b: mix(mix(a.b, b.b, fx), mix(c.b, d.b, fx), fy),
-  };
+  const a = (y0 * width + x0) * 4;
+  const b = a + 4;
+  const c = a + width * 4;
+  const d = c + 4;
+  for (let k = 0; k < 3; k++) {
+    const top = source[a + k] * (1 - fx) + source[b + k] * fx;
+    const bottom = source[c + k] * (1 - fx) + source[d + k] * fx;
+    out[index + k] = top * (1 - fy) + bottom * fy;
+  }
+  out[index + 3] = 255;
 }
 
 function dist(a: Point, b: Point): number {
@@ -158,101 +169,77 @@ export function warpQuad(image: PixelBuffer, quad: Quad, outSize = 504): PixelBu
         data[index + 3] = 255;
         continue;
       }
-      const pixel = sampleBilinear(image, src.x, src.y);
-      data[index] = pixel.r;
-      data[index + 1] = pixel.g;
-      data[index + 2] = pixel.b;
-      data[index + 3] = 255;
+      sampleBilinearInto(image, src.x, src.y, data, index);
     }
   }
   return { width: outSize, height: outSize, data };
 }
 
-function isSaturated(p: RGB): boolean {
-  return chroma(p) > 40 || luma(p) < 55;
-}
+type Blob = {
+  points: Point[];
+  cx: number;
+  cy: number;
+};
 
-function connectedComponents(image: PixelBuffer): Point[][] {
-  const stride = Math.max(1, Math.floor(Math.min(image.width, image.height) / 160));
+const MAX_BLOBS_PER_COLOUR = 14;
+const MAX_QUAD_CANDIDATES = 3;
+
+/** Labels 8-connected regions of pixels matching `match`, sampled every `stride` pixels. */
+function colourBlobs(image: PixelBuffer, match: (p: RGB) => boolean, stride: number, minSize: number): Blob[] {
   const cols = Math.ceil(image.width / stride);
   const rows = Math.ceil(image.height / stride);
   const mask = new Uint8Array(cols * rows);
-
   for (let cy = 0; cy < rows; cy++) {
     for (let cx = 0; cx < cols; cx++) {
-      const x = Math.min(image.width - 1, cx * stride);
-      const y = Math.min(image.height - 1, cy * stride);
-      if (isSaturated(getPixel(image, x, y))) mask[cy * cols + cx] = 1;
+      if (match(getPixel(image, cx * stride, cy * stride))) mask[cy * cols + cx] = 1;
     }
   }
 
-  const dilated = new Uint8Array(mask);
-  const passes = Math.max(4, Math.ceil(Math.min(image.width, image.height) / 24 / stride));
-  for (let pass = 0; pass < passes; pass++) {
-    const prev = dilated.slice();
-    for (let cy = 0; cy < rows; cy++) {
-      for (let cx = 0; cx < cols; cx++) {
-        if (prev[cy * cols + cx]) continue;
-        let near = false;
-        for (let dy = -1; dy <= 1 && !near; dy++) {
-          for (let dx = -1; dx <= 1; dx++) {
-            const nx = cx + dx;
-            const ny = cy + dy;
-            if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
-            if (prev[ny * cols + nx]) {
-              near = true;
-              break;
-            }
-          }
-        }
-        if (near) dilated[cy * cols + cx] = 1;
-      }
-    }
-  }
-
-  const seen = new Uint8Array(cols * rows);
-  const components: Point[][] = [];
-
-  for (let cy = 0; cy < rows; cy++) {
-    for (let cx = 0; cx < cols; cx++) {
-      const idx = cy * cols + cx;
-      if (seen[idx] || !dilated[idx]) continue;
-      const stack = [[cx, cy]];
-      const points: Point[] = [];
-      seen[idx] = 1;
-      while (stack.length) {
-        const [sx, sy] = stack.pop() as [number, number];
-        points.push({
-          x: Math.min(image.width - 1, sx * stride),
-          y: Math.min(image.height - 1, sy * stride),
-        });
-        for (const [dx, dy] of [
-          [1, 0],
-          [-1, 0],
-          [0, 1],
-          [0, -1],
-        ]) {
-          const nx = sx + dx;
-          const ny = sy + dy;
-          if (nx < 0 || ny < 0 || nx >= cols || ny >= rows) continue;
-          const nidx = ny * cols + nx;
-          if (seen[nidx] || !dilated[nidx]) continue;
-          seen[nidx] = 1;
-          stack.push([nx, ny]);
+  const blobs: Blob[] = [];
+  const stack: number[] = [];
+  for (let start = 0; start < mask.length; start++) {
+    if (mask[start] !== 1) continue;
+    mask[start] = 2;
+    stack.push(start);
+    const points: Point[] = [];
+    let sx = 0;
+    let sy = 0;
+    while (stack.length) {
+      const idx = stack.pop() as number;
+      const x = (idx % cols) * stride;
+      const y = Math.floor(idx / cols) * stride;
+      points.push({ x, y });
+      sx += x;
+      sy += y;
+      const col = idx % cols;
+      for (let dy = -1; dy <= 1; dy++) {
+        for (let dx = -1; dx <= 1; dx++) {
+          const nc = col + dx;
+          const nidx = idx + dy * cols + dx;
+          if (nc < 0 || nc >= cols || nidx < 0 || nidx >= mask.length || mask[nidx] !== 1) continue;
+          mask[nidx] = 2;
+          stack.push(nidx);
         }
       }
-      if (points.length >= 40) components.push(points);
+    }
+    if (points.length >= minSize) {
+      blobs.push({ points, cx: sx / points.length, cy: sy / points.length });
     }
   }
-  return components;
+  return blobs;
 }
 
-function farthestMatching(points: Point[], image: PixelBuffer, match: (p: RGB) => boolean, origin: Point): Point | null {
+function median(values: number[]): number {
+  const sorted = [...values].sort((x, y) => x - y);
+  return sorted[Math.floor(sorted.length / 2)];
+}
+
+function farthestPoint(points: Point[], from: Point, within: Point, radius: number): Point | null {
   let best: Point | null = null;
   let bestDist = -1;
   for (const point of points) {
-    if (!match(getPixel(image, point.x, point.y))) continue;
-    const d = dist(point, origin);
+    if (dist(point, within) > radius) continue;
+    const d = dist(point, from);
     if (d > bestDist) {
       best = point;
       bestDist = d;
@@ -261,14 +248,210 @@ function farthestMatching(points: Point[], image: PixelBuffer, match: (p: RGB) =
   return best;
 }
 
+/**
+ * Every marker is ringed by white cells, so the cell diagonally inside its outer corner
+ * (cell 1,1 for the top-left marker) is always white. Random clusters of red/green/blue
+ * data cells almost never have that, which makes this a strong marker check.
+ *
+ * It is self-calibrating: walking from the corner towards the centre, the marker colour
+ * lasts exactly one cell diagonal, so the white cell's middle is 1.5x that run away.
+ */
+function innerCellIsWhite(image: PixelBuffer, corner: Point, centre: Point, match: (p: RGB) => boolean): boolean {
+  const d = dist(corner, centre);
+  if (d < 8) return false;
+  const ux = (centre.x - corner.x) / d;
+  const uy = (centre.y - corner.y) / d;
+  const at = (t: number) => getPixel(image, corner.x + ux * t, corner.y + uy * t);
+
+  // Skip a pixel or two in case the corner landed just outside the marker.
+  let t = 0;
+  while (t < 3 && !match(at(t))) t += 0.5;
+  let misses = 0;
+  let run = t;
+  for (; t < d / 3; t += 0.5) {
+    if (match(at(t))) {
+      misses = 0;
+      run = t;
+    } else if (++misses >= 5) {
+      // 2.5px of non-marker colour ends the run; shorter gaps are edge/compression noise.
+      break;
+    }
+  }
+  if (run < 1.5) return false;
+
+  // Majority vote over a small patch: perspective can put the patch edge on the marker arm,
+  // and one stray pixel should not veto a real marker.
+  const probe = { x: corner.x + ux * run * 1.5, y: corner.y + uy * run * 1.5 };
+  const radius = Math.max(1, run * 0.25);
+  let white = 0;
+  let total = 0;
+  for (let i = -2; i <= 2; i++) {
+    for (let j = -2; j <= 2; j++) {
+      const p = getPixel(image, probe.x + (i / 2) * radius, probe.y + (j / 2) * radius);
+      if (luma(p) > 140 && chroma(p) < 60) white++;
+      total++;
+    }
+  }
+  return white / total >= 0.6;
+}
+
+function triangleShape(red: Point, blue: Point, green: Point): number {
+  const rb = dist(red, blue);
+  const rg = dist(red, green);
+  if (rb < 40 || rg < 40) return -1;
+  const ratio = Math.max(rb, rg) / Math.min(rb, rg);
+  if (ratio > 1.8) return -1;
+  const vx = blue.x - red.x;
+  const vy = blue.y - red.y;
+  const wx = green.x - red.x;
+  const wy = green.y - red.y;
+  // Red, blue, green run clockwise in image coordinates (y down) when the code is upright
+  // or rotated; a mirror image would be anticlockwise.
+  if (vx * wy - vy * wx <= 0) return -1;
+  const cos = (vx * wx + vy * wy) / (rb * rg);
+  if (Math.abs(cos) > 0.5) return -1;
+  // Markers are the outermost features of the code, so among plausible triangles the
+  // largest wins; a near-perfect right angle matters less (perspective skews it anyway).
+  return ((1 - Math.abs(cos)) * Math.min(rb, rg) ** 2) / ratio;
+}
+
+type QuadCandidate = { quad: Quad; score: number };
+
+function markerCorner(blob: Blob, centre: Point, span: number): Point | null {
+  // Bound the search so a blob that merged with background cannot drag the corner away.
+  return farthestPoint(blob.points, centre, { x: blob.cx, y: blob.cy }, span * 0.15);
+}
+
+/** Finds the code's four outer corners from its red/blue/green/black corner markers. */
+export function locateFinderQuads(image: PixelBuffer): Quad[] {
+  const stride = Math.max(1, Math.floor(Math.min(image.width, image.height) / 220));
+  const minSize = 3;
+  const refineRadius = 2 * stride + 2;
+  const reds = colourBlobs(image, isRedFinder, stride, minSize);
+  const blues = colourBlobs(image, isBlueFinder, stride, minSize);
+  const greens = colourBlobs(image, isGreenFinder, stride, minSize);
+  if (!reds.length || !blues.length || !greens.length) return [];
+
+  // The median blob position sits inside the code even with coloured clutter around it
+  // (data cells contribute hundreds of blobs, clutter only a few).
+  const all = [...reds, ...blues, ...greens];
+  const middle = { x: median(all.map((blob) => blob.cx)), y: median(all.map((blob) => blob.cy)) };
+
+  // Keep only blobs that look like a marker: their outer corner faces away from the code
+  // and the cell diagonally inside is white. This drops data-cell clusters and background
+  // (a brown desk can pass as "red" under warm light) before the triple search.
+  const markerLike = (blobs: Blob[], match: (p: RGB) => boolean) =>
+    blobs
+      .filter((blob) => {
+        const seed = farthestPoint(blob.points, middle, { x: blob.cx, y: blob.cy }, Infinity);
+        if (!seed) return false;
+        const corner = refineOuterCorner(image, seed, match, middle, refineRadius);
+        return innerCellIsWhite(image, corner, middle, match);
+      })
+      .sort((x, y) => y.points.length - x.points.length)
+      .slice(0, MAX_BLOBS_PER_COLOUR);
+  const redList = markerLike(reds, isRedFinder);
+  const blueList = markerLike(blues, isBlueFinder);
+  const greenList = markerLike(greens, isGreenFinder);
+  let darks: Blob[] | null = null;
+
+  const candidates: QuadCandidate[] = [];
+  for (const red of redList) {
+    for (const blue of blueList) {
+      for (const green of greenList) {
+        const shape = triangleShape(
+          { x: red.cx, y: red.cy },
+          { x: blue.cx, y: blue.cy },
+          { x: green.cx, y: green.cy }
+        );
+        if (shape <= 0) continue;
+        const sizes = [red.points.length, blue.points.length, green.points.length];
+        const sizeRatio = Math.min(...sizes) / Math.max(...sizes);
+        if (sizeRatio < 0.2) continue;
+
+        const centre = { x: (blue.cx + green.cx) / 2, y: (blue.cy + green.cy) / 2 };
+        const span = dist({ x: blue.cx, y: blue.cy }, { x: green.cx, y: green.cy });
+        const seedTl = markerCorner(red, centre, span);
+        const seedTr = markerCorner(blue, centre, span);
+        const seedBl = markerCorner(green, centre, span);
+        if (!seedTl || !seedTr || !seedBl) continue;
+        const tl = refineOuterCorner(image, seedTl, isRedFinder, centre, refineRadius);
+        const tr = refineOuterCorner(image, seedTr, isBlueFinder, centre, refineRadius);
+        const bl = refineOuterCorner(image, seedBl, isGreenFinder, centre, refineRadius);
+        if (
+          !innerCellIsWhite(image, tl, centre, isRedFinder) ||
+          !innerCellIsWhite(image, tr, centre, isBlueFinder) ||
+          !innerCellIsWhite(image, bl, centre, isGreenFinder)
+        ) {
+          continue;
+        }
+
+        // Bottom-right is the black marker. Perspective makes the parallelogram guess drift,
+        // so the nearest dark blob is not enough: it must also pass the marker test, which
+        // rules out dark data cells inside the code. Dark background beyond the paper can
+        // pass that test too, so among passing blobs take the one nearest the guess.
+        // With no passing blob, the guess itself is used.
+        const predicted = { x: tr.x + bl.x - tl.x, y: tr.y + bl.y - tl.y };
+        darks ??= colourBlobs(image, isDarkFinder, stride, minSize);
+        let br = predicted;
+        let nearest = span * 0.25;
+        for (const dark of darks) {
+          if (dark.points.length > 4 * Math.max(...sizes)) continue;
+          const seed = markerCorner(dark, centre, span);
+          if (!seed || dist(seed, predicted) > nearest) continue;
+          const corner = refineOuterCorner(image, seed, isDarkFinder, centre, refineRadius);
+          const d = dist(corner, predicted);
+          if (d < nearest && innerCellIsWhite(image, corner, centre, isDarkFinder)) {
+            nearest = d;
+            br = corner;
+          }
+        }
+
+        const quad = { tl, tr, bl, br };
+        candidates.push({ quad, score: shape * Math.sqrt(sizeRatio) });
+      }
+    }
+  }
+
+  candidates.sort((a, b) => b.score - a.score);
+  const picked: Quad[] = [];
+  for (const { quad } of candidates) {
+    const duplicate = picked.some((q) => dist(q.tl, quad.tl) < 6 && dist(q.tr, quad.tr) < 6 && dist(q.bl, quad.bl) < 6);
+    if (!duplicate) picked.push(quad);
+    if (picked.length >= MAX_QUAD_CANDIDATES) break;
+  }
+  return picked;
+}
+
+export function locateFinderQuad(image: PixelBuffer): Quad | null {
+  return locateFinderQuads(image)[0] ?? null;
+}
+
+/** True when most of the 3×3 neighbourhood matches too, so lone noisy pixels are ignored. */
+function isSolid(image: PixelBuffer, x: number, y: number, match: (pixel: RGB) => boolean): boolean {
+  let hits = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      if (match(getPixel(image, x + dx, y + dy))) hits++;
+    }
+  }
+  return hits >= 5;
+}
+
+/**
+ * Moves a corner seed (found on the sparse sampling grid) to the exact outermost matching
+ * pixel. The seed is within one sampling step of the true corner, so the search stays
+ * local; a wide search could wander onto similar-looking background (e.g. a brown desk
+ * that passes as "red" under warm light).
+ */
 function refineOuterCorner(
   image: PixelBuffer,
   seed: Point,
   match: (pixel: RGB) => boolean,
-  awayFrom: Point
+  awayFrom: Point,
+  radius: number
 ): Point {
-  const radius = Math.max(8, Math.round(Math.min(image.width, image.height) * 0.05));
-  const step = Math.max(1, Math.floor(radius / 8));
+  const step = 1;
   let best = seed;
   let bestDist = dist(seed, awayFrom);
   for (let y = seed.y - radius; y <= seed.y + radius; y += step) {
@@ -276,7 +459,7 @@ function refineOuterCorner(
       if (x < 0 || y < 0 || x >= image.width || y >= image.height) continue;
       if (!match(getPixel(image, x, y))) continue;
       const d = dist({ x, y }, awayFrom);
-      if (d > bestDist) {
+      if (d > bestDist && isSolid(image, x, y, match)) {
         best = { x, y };
         bestDist = d;
       }
@@ -285,60 +468,20 @@ function refineOuterCorner(
   return best;
 }
 
-function quadGeometryScore(red: Point, blue: Point, green: Point): number {
-  const rb = dist(red, blue);
-  const rg = dist(red, green);
-  if (rb < 48 || rg < 48) return -1;
-  const ratio = Math.max(rb, rg) / Math.min(rb, rg);
-  if (ratio > 2.4) return -1;
-  const vx = blue.x - red.x;
-  const vy = blue.y - red.y;
-  const wx = green.x - red.x;
-  const wy = green.y - red.y;
-  const cross = vx * wy - vy * wx;
-  if (cross <= 0) return -1;
-  const cos = (vx * wx + vy * wy) / (rb * rg);
-  if (Math.abs(cos) > 0.6) return -1;
-  return ((1 - Math.abs(cos)) * Math.min(rb, rg)) / ratio;
+function warpIfLargeEnough(image: PixelBuffer, quad: Quad, outSize: number): PixelBuffer | null {
+  const side = Math.min(dist(quad.tl, quad.tr), dist(quad.tl, quad.bl));
+  if (side < 48) return null;
+  return warpQuad(image, quad, outSize);
 }
 
-export function locateFinderQuad(image: PixelBuffer): Quad | null {
-  const components = connectedComponents(image);
-  let best: { quad: Quad; score: number } | null = null;
-
-  for (const points of components) {
-    const cx = points.reduce((s, p) => s + p.x, 0) / points.length;
-    const cy = points.reduce((s, p) => s + p.y, 0) / points.length;
-    const origin = { x: cx, y: cy };
-    const red = farthestMatching(points, image, isRedFinder, origin);
-    const blue = farthestMatching(points, image, isBlueFinder, origin);
-    const green = farthestMatching(points, image, isGreenFinder, origin);
-    if (!red || !blue || !green) continue;
-    const score = quadGeometryScore(red, blue, green);
-    if (score < 0) continue;
-    const brGuess = { x: blue.x + green.x - red.x, y: blue.y + green.y - red.y };
-    const black = farthestMatching(points, image, isDarkFinder, origin) ?? brGuess;
-    const br = dist(black, brGuess) <= dist(red, blue) * 0.6 ? black : brGuess;
-    const centroid = {
-      x: (red.x + blue.x + green.x + br.x) / 4,
-      y: (red.y + blue.y + green.y + br.y) / 4,
-    };
-    const quad = {
-      tl: refineOuterCorner(image, red, isRedFinder, centroid),
-      tr: refineOuterCorner(image, blue, isBlueFinder, centroid),
-      bl: refineOuterCorner(image, green, isGreenFinder, centroid),
-      br: refineOuterCorner(image, br, isDarkFinder, centroid),
-    };
-    if (!best || score > best.score) best = { quad, score };
-  }
-
-  return best?.quad ?? null;
+/** Perspective-corrected crops for the best few marker candidates, best first. */
+export function unwarpRqrCandidates(image: PixelBuffer, outSize = 504): PixelBuffer[] {
+  return locateFinderQuads(image)
+    .map((quad) => warpIfLargeEnough(image, quad, outSize))
+    .filter((frame): frame is PixelBuffer => frame !== null);
 }
 
 export function unwarpRqr(image: PixelBuffer, outSize = 504): PixelBuffer | null {
   const quad = locateFinderQuad(image);
-  if (!quad) return null;
-  const side = Math.min(dist(quad.tl, quad.tr), dist(quad.tl, quad.bl));
-  if (side < 48) return null;
-  return warpQuad(image, quad, outSize);
+  return quad ? warpIfLargeEnough(image, quad, outSize) : null;
 }

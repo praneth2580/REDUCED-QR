@@ -9,7 +9,7 @@ export const BINARY_SEPARATOR = '1111111111111110';
  * @returns A order list of characters against there frequency.
  */
 export function orderByFrequency(freq: Record<string, number> | Record<string, string>): [string, number][] {
-  return Object.entries(freq).sort((a, b) => b[1] === a[1] ? b[0].charCodeAt(0) - a[0].charCodeAt(0) : b[1] - a[1]);
+  return Object.entries(freq).sort((a, b) => b[1] === a[1] ? (b[0].codePointAt(0) ?? 0) - (a[0].codePointAt(0) ?? 0) : b[1] - a[1]);
 }
 
 /**
@@ -62,6 +62,27 @@ export function padBits(bits: string, multiple: number): string {
   const remainder = bits.length % multiple;
   if (remainder === 0) return bits;
   return bits + '0'.repeat(multiple - remainder);
+}
+
+/**
+ * Packs a bit string into bytes (8 bits per byte, zero-padded at the end).
+ */
+export function bitsToBytes(bits: string): Uint8Array {
+  const padded = padBits(bits, 8);
+  const bytes = new Uint8Array(padded.length / 8);
+  for (let i = 0; i < bytes.length; i++) {
+    bytes[i] = parseInt(padded.slice(i * 8, i * 8 + 8), 2);
+  }
+  return bytes;
+}
+
+/**
+ * Expands bytes into a bit string (8 bits per byte).
+ */
+export function bytesToBits(bytes: ArrayLike<number>): string {
+  let bits = '';
+  for (let i = 0; i < bytes.length; i++) bits += bytes[i].toString(2).padStart(8, '0');
+  return bits;
 }
 
 /**

@@ -4,13 +4,12 @@ import { ComparisonTable } from '../components/ComparisonTable';
 import { CopyButton } from '../components/CopyButton';
 
 function AllInOneDemoUI() {
-
-  if (!import.meta.env.DEV) return <h4 className='text-xl font-semibold text-white mb-2 text-center mt-10'>Still under development...</h4>;
-
   const [input, setInput] = useState<string>('');
   const [encoded, setEncoded] = useState<string>('');
   const [decoded, setDecoded] = useState<string>('');
   const [codes, setCodes] = useState<Record<string, string> | undefined>({});
+
+  if (!import.meta.env.DEV) return <h4 className='text-xl font-semibold text-white mb-2 text-center mt-10'>Still under development...</h4>;
   // const [modalOpen, setModalOpen] = useState(true);
   // const encoders = {
   //   huffman: huffmanWordEncode,

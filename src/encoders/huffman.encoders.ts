@@ -29,7 +29,7 @@ export function buildHuffmanTree(
   let freq: Record<string, number> = _freq || {};
 
   if (!_freq) {
-    for (let char of text) {
+    for (const char of text) {
       freq[char] = (freq[char] || 0) + 1;
     }
     freq = orderByFrequency(freq).reduce(
@@ -41,13 +41,13 @@ export function buildHuffmanTree(
     );
   }
 
-  let nodes: Node[] = Object.entries(freq).map(([char, f]) => new Node(char, f));
+  const nodes: Node[] = Object.entries(freq).map(([char, f]) => new Node(char, f));
 
   while (nodes.length > 1) {
     nodes.sort((a, b) => a.freq - b.freq);
-    let left = nodes.shift() as Node;
-    let right = nodes.shift() as Node;
-    let parent = new Node(null, left.freq + right.freq, left, right);
+    const left = nodes.shift() as Node;
+    const right = nodes.shift() as Node;
+    const parent = new Node(null, left.freq + right.freq, left, right);
     nodes.push(parent);
   }
   return { tree: nodes[0], freq };
@@ -72,8 +72,9 @@ export function generateCodes(
 export function huffmanEncode(text: string): Encoded {
   const { tree, freq } = buildHuffmanTree(text);
   const codes = generateCodes(tree);
-  const encoded = text
-    .split('')
+  // Array.from splits by code point, matching how the tree was built, so emoji and
+  // other astral characters stay whole instead of becoming two unmatched halves.
+  const encoded = Array.from(text)
     .map((c) => codes[c])
     .join('');
   return { encoded, codes, tree, freq };
@@ -124,9 +125,9 @@ export function compactCodes(freq?: Record<string, number>): string {
   const freq_wise_char_str: Record<number, number[]> = {};
   for (const [char, freq] of ordered_freq) {
     if (!freq_wise_char_str[freq]) {
-      freq_wise_char_str[freq] = [char.charCodeAt(0)];
+      freq_wise_char_str[freq] = [char.codePointAt(0) as number];
     } else {
-      freq_wise_char_str[freq].push(char.charCodeAt(0));
+      freq_wise_char_str[freq].push(char.codePointAt(0) as number);
     }
   }
   return Object.entries(freq_wise_char_str)
@@ -159,9 +160,9 @@ export function decompactCodes(compactString: string): Record<string, string> {
     if (charCode.includes(':')) {
       const [_freq, _charCode] = charCode.split(':');
       current_freq = parseInt(_freq);
-      char = String.fromCharCode(parseInt(_charCode));
+      char = String.fromCodePoint(parseInt(_charCode));
     } else {
-      char = String.fromCharCode(parseInt(charCode));
+      char = String.fromCodePoint(parseInt(charCode));
     }
     freq[char] = current_freq;
   }

@@ -1,14 +1,14 @@
 import { rleEncode } from "./basic_rle.encoders";
 import { dictionaryEncode } from "./dictionary.encoders";
 import { dictionaryGroupEncode } from "./dictionary.group.encoders";
-import { huffmanEncode } from "./huffman.encoders";
+import { huffmanEncode, type Node } from "./huffman.encoders";
 import { huffmanWordEncode } from "./huffman.word.encoders";
 
 export interface Encoded {
   encoded: string;
   dictionary?: string[];
   codes?: Record<string, string>;
-  tree?: any;
+  tree?: Node;
   freq?: Record<string, number>;
 }
 

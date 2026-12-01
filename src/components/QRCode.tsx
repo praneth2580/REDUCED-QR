@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { Button } from './Button';
+import { RqrStats } from './RqrStats';
 import { encode } from '../encoders/rqr/v1.encoder';
 
 interface QrCodeProps {
@@ -93,15 +94,8 @@ export function QrCode({
   return (
     <div className='flex flex-col items-center justify-center'>
       <canvas ref={setCanvasRef} width={width} height={height} />
-      <div className='flex gap-2 justify-center items-center mt-4 text-gray-700'>
-        <p className='w-fit'>v{version}</p>
-        <p className='w-fit'>
-          {result.gridSize}x{result.gridSize}
-        </p>
-        <p className='w-fit'>
-          {result.cellsUsed}/{result.cellsAvailable} cells
-        </p>
-        <p className='w-fit'>backup {result.backupLevel.toFixed(2)}×</p>
+      <div className='mt-4'>
+        <RqrStats {...result} />
       </div>
       <div className='flex gap-2 justify-center items-center mt-4'>
         <Button

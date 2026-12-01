@@ -18,8 +18,8 @@ function HuffmanDictionaryDemoUI() {
     // setEncoded(huffman_encoded);
     setCodes(codes);
     // setDecoded(huffmanDecode(huffman_encoded, codes));
-    let { encoded, dictionary } = dictionaryGroupEncode(huffman_encoded, groupSize);
-    encoded = encoded.replaceAll(" ", "");
+    const { encoded: grouped, dictionary } = dictionaryGroupEncode(huffman_encoded, groupSize);
+    const encoded = grouped.replaceAll(" ", "");
     setEncoded(encoded);
     setDictionary(dictionary);
     // setDecoded(dictionaryGroupDecode(encoded, dictionary));

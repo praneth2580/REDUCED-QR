@@ -58,7 +58,67 @@ export function calculateMarkers(gridSize: number): Marker[] {
   ];
 }
 
+type GridLayout = {
+  /** Marker colour per cell index (row * gridSize + col), or null. */
+  markerColors: Array<string | null>;
+  /** 1 where the cell is the white quiet border around a marker. */
+  border: Uint8Array;
+  dataCells: number;
+};
+
+// Geometry depends only on the grid size, but these lookups run for every cell many times
+// per decode attempt, so each size's layout is computed once and cached.
+const layoutCache = new Map<number, GridLayout>();
+
+function layout(gridSize: number): GridLayout {
+  const cached = layoutCache.get(gridSize);
+  if (cached) return cached;
+
+  const cells = gridSize * gridSize;
+  const markerColors = new Array<string | null>(cells).fill(null);
+  const border = new Uint8Array(cells);
+  const markers = calculateMarkers(gridSize);
+
+  for (const marker of markers) {
+    for (const [mx, my] of marker.coords) {
+      const index = mx * gridSize + my;
+      // First marker wins, matching the original lookup order.
+      if (markerColors[index] === null) markerColors[index] = marker.color(mx, my);
+    }
+  }
+  for (const marker of markers) {
+    for (const [mx, my] of marker.coords) {
+      for (let x = mx - 1; x <= mx + 1; x++) {
+        for (let y = my - 1; y <= my + 1; y++) {
+          if (x < 0 || y < 0 || x >= gridSize || y >= gridSize) continue;
+          const index = x * gridSize + y;
+          // Border cells are any non-marker cell touching a marker cell (incl. diagonals).
+          if (!(x === mx && y === my)) border[index] = 1;
+        }
+      }
+    }
+  }
+
+  let dataCells = 0;
+  for (let i = 0; i < cells; i++) {
+    if (markerColors[i] === null && !border[i]) dataCells++;
+  }
+
+  const result = { markerColors, border, dataCells };
+  layoutCache.set(gridSize, result);
+  return result;
+}
+
+function inGrid(x: number, y: number, gridSize: number): boolean {
+  return Number.isInteger(x) && Number.isInteger(y) && x >= 0 && y >= 0 && x < gridSize && y < gridSize;
+}
+
 export function isBorder(x: number, y: number, gridSize: number, borderSize = 1): boolean {
+  if (borderSize !== 1 || !inGrid(x, y, gridSize)) return isBorderSlow(x, y, gridSize, borderSize);
+  return layout(gridSize).border[x * gridSize + y] === 1;
+}
+
+function isBorderSlow(x: number, y: number, gridSize: number, borderSize: number): boolean {
   const markers = calculateMarkers(gridSize);
   const allMarkerCoords = markers.flatMap((marker) => marker.coords);
 
@@ -72,17 +132,8 @@ export function isBorder(x: number, y: number, gridSize: number, borderSize = 1)
 }
 
 export function getCalibrationMarkerColor(x: number, y: number, gridSize: number): string | null {
-  const markers = calculateMarkers(gridSize);
-
-  for (const marker of markers) {
-    for (const [mx, my] of marker.coords) {
-      if (x === mx && y === my) {
-        return marker.color(x, y);
-      }
-    }
-  }
-
-  return null;
+  if (!inGrid(x, y, gridSize)) return null;
+  return layout(gridSize).markerColors[x * gridSize + y];
 }
 
 export function isDataCell(x: number, y: number, gridSize: number): boolean {
@@ -90,11 +141,5 @@ export function isDataCell(x: number, y: number, gridSize: number): boolean {
 }
 
 export function countDataCells(gridSize: number): number {
-  let count = 0;
-  for (let x = 0; x < gridSize; x++) {
-    for (let y = 0; y < gridSize; y++) {
-      if (isDataCell(x, y, gridSize)) count++;
-    }
-  }
-  return count;
+  return layout(gridSize).dataCells;
 }

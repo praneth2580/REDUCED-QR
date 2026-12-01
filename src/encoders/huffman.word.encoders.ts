@@ -27,7 +27,7 @@ function buildHuffmanTree(text: string, _freq?: Record<string, number>): Node {
   let freq: Record<string, number> = {};
 
   if (!_freq) {
-    for (let word of words) {
+    for (const word of words) {
       freq[word] = (freq[word] || 0) + 1;
     }
     freq = orderByFrequency(freq).reduce(
@@ -39,13 +39,13 @@ function buildHuffmanTree(text: string, _freq?: Record<string, number>): Node {
     );
   }
 
-  let nodes: Node[] = Object.entries(freq).map(([value, f]) => new Node(value, f));
+  const nodes: Node[] = Object.entries(freq).map(([value, f]) => new Node(value, f));
 
   while (nodes.length > 1) {
     nodes.sort((a, b) => a.freq - b.freq);
-    let left = nodes.shift() as Node;
-    let right = nodes.shift() as Node;
-    let parent = new Node(null, left.freq + right.freq, left, right);
+    const left = nodes.shift() as Node;
+    const right = nodes.shift() as Node;
+    const parent = new Node(null, left.freq + right.freq, left, right);
     nodes.push(parent);
   }
   return nodes[0];
@@ -83,7 +83,7 @@ export function huffmanWordDecode(encoded: string, codes: Record<string, string>
   let current = '';
   let decoded = '';
 
-  for (let bit of encoded) {
+  for (const bit of encoded) {
     current += bit;
     if (reverseMap[current]) {
       decoded += reverseMap[current];
