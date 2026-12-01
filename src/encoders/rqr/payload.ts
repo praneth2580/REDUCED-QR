@@ -28,7 +28,7 @@ const MAX_CODE_LENGTH = 15;
 
 // ---------- bit I/O ----------
 
-class BitWriter {
+export class BitWriter {
   private bytes: number[] = [];
   private current = 0;
   private used = 0;
@@ -50,7 +50,7 @@ class BitWriter {
   }
 }
 
-class BitReader {
+export class BitReader {
   private position = 0;
   private readonly data: Uint8Array;
 
@@ -70,7 +70,7 @@ class BitReader {
   }
 }
 
-function writeVarint(out: number[], value: number) {
+export function writeVarint(out: number[], value: number) {
   while (value >= 0x80) {
     out.push((value & 0x7f) | 0x80);
     value = Math.floor(value / 128);
@@ -78,7 +78,7 @@ function writeVarint(out: number[], value: number) {
   out.push(value);
 }
 
-function readVarint(data: Uint8Array, start: number): { value: number; next: number } {
+export function readVarint(data: Uint8Array, start: number): { value: number; next: number } {
   let value = 0;
   let scale = 1;
   for (let i = start; i < data.length && i < start + 5; i++) {
@@ -92,7 +92,7 @@ function readVarint(data: Uint8Array, start: number): { value: number; next: num
 // ---------- Huffman (canonical, length-limited) ----------
 
 /** Code length per byte value (0 = unused), at most MAX_CODE_LENGTH. */
-function codeLengths(frequencies: number[]): number[] {
+export function codeLengths(frequencies: number[]): number[] {
   let freq = frequencies.slice();
   for (;;) {
     const lengths = new Array<number>(256).fill(0);
@@ -116,9 +116,9 @@ function codeLengths(frequencies: number[]): number[] {
   }
 }
 
-type Canonical = { codes: number[]; lengths: number[] };
+export type Canonical = { codes: number[]; lengths: number[] };
 
-function canonicalCodes(lengths: number[]): Canonical {
+export function canonicalCodes(lengths: number[]): Canonical {
   const codes = new Array<number>(256).fill(0);
   const order = lengths
     .map((length, symbol) => ({ length, symbol }))
@@ -144,14 +144,14 @@ function decodingTable({ codes, lengths }: Canonical): Map<number, number> {
   return table;
 }
 
-function huffmanBits(bytes: Uint8Array, canonical: Canonical, writer: BitWriter) {
+export function huffmanBits(bytes: Uint8Array, canonical: Canonical, writer: BitWriter) {
   for (const byte of bytes) {
     if (!canonical.lengths[byte]) throw new Error('Byte missing from Huffman model.');
     writer.write(canonical.codes[byte], canonical.lengths[byte]);
   }
 }
 
-function huffmanDecode(reader: BitReader, count: number, canonical: Canonical): Uint8Array {
+export function huffmanDecode(reader: BitReader, count: number, canonical: Canonical): Uint8Array {
   const table = decodingTable(canonical);
   const out = new Uint8Array(count);
   for (let i = 0; i < count; i++) {
@@ -177,7 +177,8 @@ function huffmanDecode(reader: BitReader, count: number, canonical: Canonical): 
  * Rough byte frequencies for what people put in codes: English text, URLs, Wi-Fi strings,
  * numbers. Every byte gets a code (rare ones are long), so any input can use this mode.
  */
-const STATIC_MODEL: Canonical = (() => {
+/** Byte frequencies behind the built-in model (exported so v4 can extend it). */
+export function staticFrequencies(): number[] {
   const freq = new Array<number>(256).fill(1);
   const weights: Record<string, number> = {
     ' ': 1800, e: 1100, t: 800, a: 750, o: 700, i: 680, n: 670, s: 620, r: 600, h: 450, l: 400,
@@ -189,8 +190,10 @@ const STATIC_MODEL: Canonical = (() => {
   for (const [ch, w] of Object.entries(weights)) freq[ch.charCodeAt(0)] += w;
   for (let d = 0; d <= 9; d++) freq[48 + d] += 120;
   for (let c = 65; c <= 90; c++) freq[c] += Math.max(8, Math.round(freq[c + 32] / 8));
-  return canonicalCodes(codeLengths(freq));
-})();
+  return freq;
+}
+
+const STATIC_MODEL: Canonical = canonicalCodes(codeLengths(staticFrequencies()));
 
 // ---------- public API ----------
 

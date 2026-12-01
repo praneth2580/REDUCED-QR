@@ -1,6 +1,6 @@
 /**
- * Formats the dev workbench compares: v3 (live) and the v4 palette experiments, behind
- * one interface for encoding, decoding and measuring cell misreads against ground truth.
+ * Formats the dev workbench compares: v3 (live) and v4 configurations, behind one
+ * interface for encoding, decoding and measuring cell misreads against ground truth.
  */
 import { hexToRgb } from '../encoders/utils';
 import { encode } from '../encoders/rqr/encoder';
@@ -17,12 +17,15 @@ import {
   classifyCellsV4,
   decodeFromGridV4,
   encodeV4,
+  layoutV4,
   readSymbolV4,
+  type FinderLayout,
 } from '../encoders/rqr/v4/codec';
-import { paletteFor } from '../encoders/rqr/v4/palette';
-import type { PayloadMode } from '../encoders/rqr/payload';
+import { decodeCompactWith } from '../encoders/rqr/v4/compact';
+import { PALETTES, paletteFor } from '../encoders/rqr/v4/palette';
+import { PROTECTION_LEVELS } from '../encoders/rqr/v4/stream';
 
-export type VariantId = 'v3' | 'v4-8' | 'v4-16' | 'v4-64';
+export type VariantId = string;
 
 export type EncodedVariant = {
   grid: string[][];
@@ -31,7 +34,9 @@ export type EncodedVariant = {
   colours: number;
   dataBytes: number;
   recoverable: number;
-  encoding: PayloadMode;
+  encoding: number;
+  /** Protection level used (v4), or null for v3. */
+  level: number | null;
   /** Palette index of every data cell, in encoding order. */
   truth: number[];
 };
@@ -63,15 +68,17 @@ function v3Truth(grid: string[][]): number[] {
   });
 }
 
+type Reader<T> = (size: number, cell: CellReader, dx: number, dy: number) => T;
+
 /** Runs the real decoder, also scoring cell classification at the true size. */
 function measured<T extends { text: string; corrected: number }>(
-  image: PixelBuffer,
-  read: (size: number, cell: CellReader, dx: number, dy: number) => T,
-  classify: (size: number, cell: CellReader, dx: number, dy: number) => number[],
+  decode: (reader: Reader<T>) => T,
+  read: Reader<T>,
+  classify: Reader<number[]>,
   truth?: EncodedVariant
 ): ImageDecode {
   let best: number | null = null;
-  const reader = (size: number, cell: CellReader, dx: number, dy: number) => {
+  const reader: Reader<T> = (size, cell, dx, dy) => {
     if (truth && size === truth.gridSize) {
       try {
         const labels = classify(size, cell, dx, dy);
@@ -86,7 +93,7 @@ function measured<T extends { text: string; corrected: number }>(
   };
   const started = performance.now();
   try {
-    const result = decodeImageWith(image, reader);
+    const result = decode(reader);
     return {
       ok: true,
       text: result.text,
@@ -104,14 +111,43 @@ function measured<T extends { text: string; corrected: number }>(
   }
 }
 
-function v4Variant(id: VariantId, mode: number): Variant {
+export const V3_VARIANT: Variant = {
+  id: 'v3',
+  label: 'v3 · 8 colours (live)',
+  live: true,
+  encode(text) {
+    const e = encode(text);
+    return {
+      grid: e.grid,
+      gridSize: e.gridSize,
+      bitsPerCell: 3,
+      colours: 8,
+      dataBytes: e.dataBytes,
+      recoverable: e.recoverable,
+      encoding: e.encoding,
+      level: null,
+      truth: v3Truth(e.grid),
+    };
+  },
+  decodeGrid: (grid) => decodeFromGrid(grid).text,
+  decodeImage: (image, truth) =>
+    measured((reader) => decodeImageWith(image, reader), readSymbol, classifyCells, truth),
+};
+
+/** A v4 configuration: palette mode, finder layout and minimum protection level. */
+export function v4Variant(mode: number, finders: FinderLayout, protection: number): Variant {
   const spec = paletteFor(mode);
+  const id = `v4-${spec.colours.length}-${finders}f-p${protection}`;
+  const readerFor: Reader<ReturnType<typeof readSymbolV4>> = (size, cell, dx, dy) =>
+    readSymbolV4(size, cell, dx, dy, finders);
+  const classify: Reader<number[]> = (size, cell, dx, dy) =>
+    classifyCellsV4(size, spec, cell, dx, dy, layoutV4(size, spec.block, finders));
   return {
     id,
-    label: `v4 · ${spec.name}`,
+    label: `v4 · ${spec.colours.length} colours${finders === 2 ? ' · 2 finders' : ''}`,
     live: false,
     encode(text) {
-      const e = encodeV4(text, mode);
+      const e = encodeV4(text, { mode, finders, protection });
       return {
         grid: e.grid,
         gridSize: e.gridSize,
@@ -120,44 +156,41 @@ function v4Variant(id: VariantId, mode: number): Variant {
         dataBytes: e.dataBytes,
         recoverable: e.recoverable,
         encoding: e.encoding,
+        level: e.level,
         truth: e.dataLabels,
       };
     },
     decodeGrid: (grid) => decodeFromGridV4(grid).text,
     decodeImage: (image, truth) =>
       measured(
-        image,
-        readSymbolV4,
-        (size, cell, dx, dy) => classifyCellsV4(size, spec, cell, dx, dy),
+        (reader) =>
+          finders === 3
+            ? decodeImageWith(image, reader)
+            : decodeCompactWith(image, reader, (size) => layoutV4(size, PALETTES[0].block, 2)),
+        readerFor,
+        classify,
         truth
       ),
   };
 }
 
-export const VARIANTS: Variant[] = [
-  {
-    id: 'v3',
-    label: 'v3 · 8 colours (live)',
-    live: true,
-    encode(text) {
-      const e = encode(text);
-      return {
-        grid: e.grid,
-        gridSize: e.gridSize,
-        bitsPerCell: 3,
-        colours: 8,
-        dataBytes: e.dataBytes,
-        recoverable: e.recoverable,
-        encoding: e.encoding,
-        truth: v3Truth(e.grid),
-      };
-    },
-    decodeGrid: (grid) => decodeFromGrid(grid).text,
-    decodeImage: (image, truth) => measured(image, readSymbol, classifyCells, truth),
-  },
-  v4Variant('v4-8', 0),
-  v4Variant('v4-16', 1),
-  v4Variant('v4-64', 2),
-];
+/** v3 plus every v4 palette with three and two finders, at a protection level. */
+export function variantsFor(protection: number): Variant[] {
+  return [
+    V3_VARIANT,
+    ...PALETTES.flatMap((p) => [
+      v4Variant(p.mode, 3, protection),
+      v4Variant(p.mode, 2, protection),
+    ]),
+  ];
+}
 
-export const variantById = (id: VariantId) => VARIANTS.find((v) => v.id === id) as Variant;
+export function variantById(id: VariantId): Variant {
+  if (id === 'v3') return V3_VARIANT;
+  const match = /^v4-(\d+)-(\d)f-p(\d)$/.exec(id);
+  if (!match) throw new Error(`Unknown variant ${id}`);
+  const mode = PALETTES.findIndex((p) => p.colours.length === Number(match[1]));
+  return v4Variant(mode, Number(match[2]) as FinderLayout, Number(match[3]));
+}
+
+export { PROTECTION_LEVELS };

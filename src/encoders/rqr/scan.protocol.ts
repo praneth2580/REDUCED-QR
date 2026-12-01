@@ -9,7 +9,7 @@ export type ScanRequest = {
 };
 
 /** A decoded code; dev decoders also say which format it was. */
-export type ScanResult = RqrDecodeResult & { formatLabel?: string };
+export type ScanResult = Omit<RqrDecodeResult, 'encoding'> & { encoding: number; formatLabel?: string };
 
 export type ScanOutcome =
   | { ok: true; result: ScanResult; ms: number }

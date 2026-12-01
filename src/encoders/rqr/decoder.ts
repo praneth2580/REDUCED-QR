@@ -447,7 +447,7 @@ export function sizeGuesses(estimate: number): number[] {
   return [...SIZES].sort((a, b) => Math.abs(a - estimate) - Math.abs(b - estimate)).slice(0, 4);
 }
 
-const SAMPLE_SHIFTS: Array<[number, number]> = [
+export const SAMPLE_SHIFTS: Array<[number, number]> = [
   [0, 0],
   [0.12, 0],
   [-0.12, 0],
@@ -505,7 +505,7 @@ export function decodeImageWith<T>(image: PixelBuffer, reader: SymbolReader<T>):
   throw new Error(finderCount ? `Found ${finderCount} finder pattern(s), need 3.` : 'No RQR finder patterns found.');
 }
 
-const BINARIZATIONS: Array<{ threshold?: number; window?: number }> = [{}, { threshold: 1, window: 1 / 8 }];
+export const BINARIZATIONS: Array<{ threshold?: number; window?: number }> = [{}, { threshold: 1, window: 1 / 8 }];
 
 /** Tries every plausible size and sampling offset for one finder triple. */
 function decodeTriple<T>(

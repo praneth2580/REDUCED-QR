@@ -1,9 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { CONDITIONS, renderCode, shoot } from './cameraSim';
-import { VARIANTS } from './variants';
+import { variantById, variantsFor } from './variants';
 
 describe('camera simulator', () => {
-  const source = renderCode(VARIANTS[0].encode('Hello').grid, 2, 300);
+  const source = renderCode(variantsFor(0)[0].encode('Hello').grid, 2, 300);
 
   it('is deterministic for a seed and sized to the frame', () => {
     const a = shoot(source, CONDITIONS[2].conditions, 320, 7);
@@ -16,7 +16,20 @@ describe('camera simulator', () => {
 describe('workbench variants', () => {
   const text = 'https://example.com/products/12345?ref=qr';
 
-  it.each(VARIANTS.map((v) => [v.label, v] as const))(
+  it('offers v3 plus every v4 palette with three and two finders', () => {
+    expect(variantsFor(0).map((v) => v.id)).toEqual([
+      'v3',
+      'v4-8-3f-p0',
+      'v4-8-2f-p0',
+      'v4-16-3f-p0',
+      'v4-16-2f-p0',
+      'v4-64-3f-p0',
+      'v4-64-2f-p0',
+    ]);
+    expect(variantById('v4-16-2f-p2').label).toBe('v4 · 16 colours · 2 finders');
+  });
+
+  it.each(variantsFor(0).map((v) => [v.label, v] as const))(
     '%s encodes, decodes from a clean photo, and scores 0% cell errors',
     (_, variant) => {
       const encoded = variant.encode(text);

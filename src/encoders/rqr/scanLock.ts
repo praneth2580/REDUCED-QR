@@ -1,4 +1,3 @@
-import type { RqrDecodeResult } from './decoder';
 
 export type LockTracker = { text: string; matches: number };
 
@@ -8,12 +7,12 @@ export const emptyTracker: LockTracker = { text: '', matches: 0 };
  * Reads needed before the scanner accepts a result. Every RQR v3 read has passed
  * Reed-Solomon error correction (and a format check), so a single read is conclusive.
  */
-export function readsNeeded(result: RqrDecodeResult): number {
+export function readsNeeded(result: { version: number }): number {
   return result.version >= 3 ? 1 : 2;
 }
 
 /** Feeds one successful read into the tracker; `locked` says whether to accept it now. */
-export function trackRead(tracker: LockTracker, result: RqrDecodeResult) {
+export function trackRead(tracker: LockTracker, result: { text: string; version: number }) {
   const matches = result.text === tracker.text ? tracker.matches + 1 : 1;
   const needed = readsNeeded(result);
   return { tracker: { text: result.text, matches }, needed, locked: matches >= needed };

@@ -1,54 +1,69 @@
 /**
- * RQR v4 (experimental): v3's structure with selectable palette density. Detection,
- * geometry, format information, error correction and payload encoding are shared with v3;
- * only the colour layer differs. Meta-block version byte = 4.
+ * RQR v4 (experimental). Shares detection, geometry, format strip and Reed-Solomon with
+ * v3, and changes:
+ *   - palette density: 8, 16 or 64 colours (format strip's palette field);
+ *   - no header blocks: one protected stream [length][payload][CRC-32][padding] fills the
+ *     data area (see stream.ts), at a protection level the encoder chooses;
+ *   - a dictionary payload mode for links, Wi-Fi and contact strings (payload4.ts);
+ *   - an optional compact layout with two finders instead of three (layout4.ts).
  */
-import { bytesToBits, hexToRgb, rgbToHex } from '../../utils';
-import {
-  META_BLOCK_BYTES,
-  MIN_ECC_RATIO,
-  RqrEccError,
-  bodyLength,
-  buildEccBytes,
-  meetsMinimumEcc,
-  planBlocks,
-  readEccBytes,
-  recoverableFraction,
-} from '../ecc';
-import { encodeFormatBits } from '../formatInfo';
-import { CellKind, SIZES, layoutFor, sizeIndexOf, type Layout } from '../layout';
-import { type PayloadMode, decodePayload, encodePayload } from '../payload';
+import { hexToRgb, rgbToHex } from '../../utils';
+import { decodeFormatSoft, encodeFormatBits } from '../formatInfo';
+import { CellKind, SIZES, sizeIndexOf, type Layout } from '../layout';
 import {
   type CellReader,
   type PixelBuffer,
   type RqrDecodeResult,
   SizeMismatch,
   decodeImageWith,
+  luma,
   nearest,
-  readFormat,
   readSymbol,
 } from '../decoder';
-import { type PaletteSpec, type RGB, expectedColours, paletteFor } from './palette';
+import { decodeCompactWith } from './compact';
+import { type FinderLayout, layoutV4 } from './layout4';
+import { type PaletteSpec, type RGB, PALETTES, expectedColours, paletteFor } from './palette';
+import { type PayloadModeV4, decodePayloadV4, encodePayloadV4 } from './payload4';
+import {
+  PROTECTION_LEVELS,
+  RqrStreamError,
+  buildStream,
+  payloadCapacity,
+  planStream,
+  readStream,
+  recoverable as planRecoverable,
+} from './stream';
+
+export { layoutV4 };
+export type { FinderLayout };
 
 export const RQR_V4 = 4;
 
 const DARK = '#000000';
 const LIGHT = '#ffffff';
 
-export function layoutV4(size: number, spec: PaletteSpec): Layout {
-  return layoutFor(size, spec.block);
+export function capacityV4(size: number, spec: PaletteSpec, finders: FinderLayout = 3): number {
+  return Math.floor((layoutV4(size, spec.block, finders).dataCells.length * spec.bits) / 8);
 }
 
-export function capacityV4(size: number, spec: PaletteSpec): number {
-  return Math.floor((layoutV4(size, spec).dataCells.length * spec.bits) / 8);
-}
+export type V4Options = {
+  /** Palette mode: 0 = 8, 1 = 16, 2 = 64 colours. */
+  mode: number;
+  /** Minimum protection level (index into PROTECTION_LEVELS); raised when the grid has room. */
+  protection?: number;
+  /** 3 finders (default) or the compact 2-finder layout. */
+  finders?: FinderLayout;
+};
 
 export type V4EncodeResult = {
   grid: string[][];
   gridSize: number;
   version: number;
   palette: PaletteSpec;
-  encoding: PayloadMode;
+  finders: FinderLayout;
+  /** Protection level actually used (≥ the requested minimum). */
+  level: number;
+  encoding: PayloadModeV4;
   dataBytes: number;
   capacityBytes: number;
   cellsUsed: number;
@@ -58,34 +73,59 @@ export type V4EncodeResult = {
   dataLabels: number[];
 };
 
-export function chooseGridSizeV4(
+function sizeFits(size: number, spec: PaletteSpec, finders: FinderLayout): boolean {
+  try {
+    layoutV4(size, spec.block, finders);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** Smallest grid holding `payloadBytes` at the minimum level, and the highest level that still fits it. */
+export function chooseGridV4(
   payloadBytes: number,
-  spec: PaletteSpec
-): { size: number; recoverable: number } | null {
+  spec: PaletteSpec,
+  finders: FinderLayout,
+  minLevel = 0
+) {
   for (const size of SIZES) {
-    const plan = planBlocks(bodyLength(capacityV4(size, spec)), payloadBytes);
-    if (plan && meetsMinimumEcc(plan)) return { size, recoverable: recoverableFraction(plan) };
+    if (!sizeFits(size, spec, finders)) continue;
+    const capacity = capacityV4(size, spec, finders);
+    if (payloadCapacity(capacity, minLevel) < payloadBytes) continue;
+    let level = minLevel;
+    while (
+      level + 1 < PROTECTION_LEVELS.length &&
+      payloadCapacity(capacity, level + 1) >= payloadBytes
+    )
+      level++;
+    const plan = planStream(capacity, level);
+    return { size, level, capacity, recoverable: plan ? planRecoverable(plan) : 0 };
   }
   return null;
 }
 
-export function encodeV4(text: string, mode: number): V4EncodeResult {
+export function encodeV4(text: string, options: V4Options | number): V4EncodeResult {
+  const opts: V4Options = typeof options === 'number' ? { mode: options } : options;
   if (!text) throw new Error('Cannot encode empty data.');
-  const spec = paletteFor(mode);
-  const payload = encodePayload(text);
-  const choice = chooseGridSizeV4(payload.bytes.length, spec);
+  const spec = paletteFor(opts.mode);
+  const finders = opts.finders ?? 3;
+  const payload = encodePayloadV4(text);
+  const choice = chooseGridV4(payload.bytes.length, spec, finders, opts.protection ?? 0);
   if (!choice) {
-    const needed = Math.ceil(payload.bytes.length / (1 - MIN_ECC_RATIO)) + 2 * META_BLOCK_BYTES;
-    throw new Error(`Too long for v4 ${spec.name} (needs ~${needed} bytes).`);
+    throw new Error(
+      `Too long for v4 ${spec.name} at ${PROTECTION_LEVELS[opts.protection ?? 0].name} protection.`
+    );
   }
-  const { size, recoverable } = choice;
-  const capacity = capacityV4(size, spec);
-  const bytes = buildEccBytes(payload.bytes, capacity, RQR_V4);
-  const layout = layoutV4(size, spec);
+  const { size, level, capacity } = choice;
+  const bytes = buildStream(payload.bytes, capacity, level);
+  const layout = layoutV4(size, spec.block, finders);
   const formatBits = encodeFormatBits({ sizeIndex: sizeIndexOf(size), paletteMode: spec.mode });
   const hex = spec.colours.map(([r, g, b]) => rgbToHex(r, g, b));
   const blockCells = spec.block.rows * spec.block.cols;
-  const bits = bytesToBits(bytes).padEnd(layout.dataCells.length * spec.bits, '0');
+  let bits = '';
+  for (const byte of bytes) bits += byte.toString(2).padStart(8, '0');
+  bits = bits.padEnd(layout.dataCells.length * spec.bits, '0');
 
   const grid: string[][] = Array.from({ length: size }, () => new Array<string>(size));
   for (let index = 0; index < layout.kinds.length; index++) {
@@ -110,12 +150,14 @@ export function encodeV4(text: string, mode: number): V4EncodeResult {
     gridSize: size,
     version: RQR_V4,
     palette: spec,
+    finders,
+    level,
     encoding: payload.mode,
     dataBytes: payload.bytes.length,
     capacityBytes: capacity,
     cellsUsed: Math.ceil((payload.bytes.length * 8) / spec.bits),
     cellsAvailable: layout.dataCells.length,
-    recoverable,
+    recoverable: choice.recoverable,
     dataLabels,
   };
 }
@@ -126,15 +168,33 @@ const KMEANS_ITERATIONS = 6;
 const MIN_CLUSTER_CELLS = 6;
 const EQUALIZER_ITERATIONS = 3;
 
-/** Assigns every data cell a palette index: references, tile k-means, then blur equaliser. */
+/** Format strip for a v4 layout (positions differ in the compact layout). */
+function readFormatV4(layout: Layout, cell: CellReader) {
+  const darkRef = [cell(3, 3), cell(2, 2), cell(4, 4)].map(luma).sort((a, b) => a - b)[1];
+  const lightRef = [cell(1, 3), cell(3, 1), cell(5, 3), cell(3, 5)]
+    .map(luma)
+    .sort((a, b) => a - b)[2];
+  if (lightRef - darkRef < 20) return null;
+  const threshold = (darkRef + lightRef) / 2;
+  const half = (lightRef - darkRef) / 2;
+  const copies = layout.formatCells.map((cells) =>
+    cells.map(([r, c]) => Math.max(-1, Math.min(1, (threshold - luma(cell(r, c))) / half)))
+  );
+  return (
+    decodeFormatSoft(copies, 3) ??
+    decodeFormatSoft([copies[0]], 0.6) ??
+    decodeFormatSoft([copies[1]], 0.6)
+  );
+}
+
 export function classifyCellsV4(
   size: number,
   spec: PaletteSpec,
   cell: CellReader,
   dx = 0,
-  dy = 0
+  dy = 0,
+  layout: Layout = layoutV4(size, spec.block, 3)
 ): number[] {
-  const layout = layoutV4(size, spec);
   const count = spec.colours.length;
   const blockCells = spec.block.rows * spec.block.cols;
   const refs = layout.paletteBlocks.map(([top, left]) =>
@@ -194,8 +254,6 @@ export function classifyCellsV4(
   }
   return equalize(size, layout, spec, cells, labels);
 }
-
-/** Decision-feedback equaliser (as in v3), generalised to any palette size. */
 function equalize(
   size: number,
   layout: Layout,
@@ -277,22 +335,31 @@ export type V4DecodeResult = {
   version: number;
   gridSize: number;
   palette: PaletteSpec;
-  encoding: PayloadMode;
+  finders: FinderLayout;
+  level: number;
+  encoding: PayloadModeV4;
   cellsUsed: number;
   cellsAvailable: number;
   corrected: number;
   recoverable: number;
 };
 
-/** Reads the format to learn the palette, classifies cells, repairs and decodes. */
-export function readSymbolV4(size: number, cell: CellReader, dx = 0, dy = 0): V4DecodeResult {
-  const format = readFormat(size, cell);
+/** Reads the format to learn the palette, classifies cells, repairs (trying each protection plan) and decodes. */
+export function readSymbolV4(
+  size: number,
+  cell: CellReader,
+  dx = 0,
+  dy = 0,
+  finders: FinderLayout = 3
+): V4DecodeResult {
+  const format = readFormatV4(layoutV4(size, PALETTES[0].block, finders), cell);
   if (!format) throw new Error('Could not read the RQR format information.');
   if (format.info.sizeIndex !== sizeIndexOf(size))
     throw new SizeMismatch(SIZES[format.info.sizeIndex]);
   const spec = paletteFor(format.info.paletteMode);
-  const labels = classifyCellsV4(size, spec, cell, dx, dy);
-  const capacity = capacityV4(size, spec);
+  const layout = layoutV4(size, spec.block, finders);
+  const labels = classifyCellsV4(size, spec, cell, dx, dy, layout);
+  const capacity = capacityV4(size, spec, finders);
   const bytes = new Uint8Array(capacity);
   let bit = 0;
   for (const label of labels) {
@@ -300,53 +367,94 @@ export function readSymbolV4(size: number, cell: CellReader, dx = 0, dy = 0): V4
       if ((label >> b) & 1) bytes[bit >> 3] |= 0x80 >> (bit & 7);
     }
   }
-  const ecc = readEccBytes(bytes, capacity);
-  if (ecc.version !== RQR_V4)
-    throw new RqrEccError(`Not a v4 code (version ${ecc.version}).`, true);
-  const { text, mode } = decodePayload(ecc.data);
+  const stream = readStream(bytes, capacity);
+  const { text, mode } = decodePayloadV4(stream.payload);
   return {
     text,
     version: RQR_V4,
     gridSize: size,
     palette: spec,
+    finders,
+    level: stream.level,
     encoding: mode,
-    cellsUsed: Math.ceil((ecc.data.length * 8) / spec.bits),
+    cellsUsed: Math.ceil((stream.payload.length * 8) / spec.bits),
     cellsAvailable: labels.length,
-    corrected: ecc.corrected,
-    recoverable: ecc.recoverable,
+    corrected: stream.corrected,
+    recoverable: stream.recoverable,
   };
 }
+
+const compactLayout = (size: number) => layoutV4(size, PALETTES[0].block, 2);
 
 export function decodeFromGridV4(grid: string[][]): V4DecodeResult {
   const cell: CellReader = (row, col) => {
     const { r, g, b } = hexToRgb(grid[row][col]);
     return [r, g, b];
   };
-  return readSymbolV4(grid.length, cell);
+  try {
+    return readSymbolV4(grid.length, cell, 0, 0, 3);
+  } catch (error) {
+    try {
+      return readSymbolV4(grid.length, cell, 0, 0, 2);
+    } catch {
+      throw error;
+    }
+  }
 }
 
+/** Three-finder codes first, then compact two-finder codes. */
 export function decodeFromImageDataV4(image: PixelBuffer): V4DecodeResult {
-  return decodeImageWith(image, readSymbolV4);
+  try {
+    return decodeImageWith(image, (s, c, dx, dy) => readSymbolV4(s, c, dx, dy, 3));
+  } catch (error) {
+    try {
+      return decodeCompactWith(
+        image,
+        (s, c, dx, dy) => readSymbolV4(s, c, dx, dy, 2),
+        compactLayout
+      );
+    } catch {
+      throw error;
+    }
+  }
 }
 
 /** A decode result from any format, labelled with the format it was. */
-export type AnyDecodeResult = RqrDecodeResult & { formatLabel: string };
+export type AnyDecodeResult = Omit<RqrDecodeResult, 'encoding'> & {
+  encoding: number;
+  formatLabel: string;
+};
+
+const v4Label = (r: V4DecodeResult) =>
+  `v4 · ${r.palette.name}${r.finders === 2 ? ' · 2 finders' : ''} · ${PROTECTION_LEVELS[r.level].name}`;
 
 /**
- * Reads any RQR symbol — v3 or v4 with any palette — in one detection pass: the v4 reader
- * learns the palette from the format strip; an 8-colour code whose meta block says
- * version 3 is then read by the v3 reader.
+ * Reads any RQR symbol — v3, or v4 with any palette, protection or finder layout. A
+ * three-finder code that no v4 protection plan decodes is handed to the v3 reader.
  */
 export function readAnySymbol(size: number, cell: CellReader, dx = 0, dy = 0): AnyDecodeResult {
   try {
-    const result = readSymbolV4(size, cell, dx, dy);
-    return { ...result, formatLabel: `v4 · ${result.palette.name}` };
+    const result = readSymbolV4(size, cell, dx, dy, 3);
+    return { ...result, formatLabel: v4Label(result) };
   } catch (error) {
-    if (!(error instanceof RqrEccError) || !/version 3\)/.test(error.message)) throw error;
+    if (!(error instanceof RqrStreamError)) throw error;
     return { ...readSymbol(size, cell, dx, dy), formatLabel: 'v3 · 8 colours' };
   }
 }
 
 export function decodeAnyImage(image: PixelBuffer): AnyDecodeResult {
-  return decodeImageWith(image, readAnySymbol);
+  try {
+    return decodeImageWith(image, readAnySymbol);
+  } catch (error) {
+    try {
+      const result = decodeCompactWith(
+        image,
+        (s, c, dx, dy) => readSymbolV4(s, c, dx, dy, 2),
+        compactLayout
+      );
+      return { ...result, formatLabel: v4Label(result) };
+    } catch {
+      throw error;
+    }
+  }
 }

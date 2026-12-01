@@ -5,12 +5,12 @@ import { Button, Card, Container } from '../components/ui';
 import { PRESETS, SAMPLES } from '../samples';
 import { CONDITIONS } from '../../dev/cameraSim';
 import type { LabJob, LabResult } from '../../dev/lab.protocol';
-import { VARIANTS, type VariantId } from '../../dev/variants';
+import { PROTECTION_LEVELS, variantById, variantsFor, type Variant } from '../../dev/variants';
 import { decodeFromImageData, inspectFrame } from '../../encoders/rqr/decoder';
 import { decodeFromImageDataV4 } from '../../encoders/rqr/v4/codec';
 import { createDevScanClient } from '../../dev/devScanClient';
 import QrLiveScanner from '../../pages/qr_live_scanner.ui';
-import { PAYLOAD_MODE_NAMES } from '../../encoders/rqr/payload';
+import { PAYLOAD_MODE_NAMES_V4 } from '../../encoders/rqr/v4/payload4';
 
 const pct = (n: number) => `${(n * 100).toFixed(n < 0.1 ? 1 : 0)}%`;
 const fmt = (n: number) => n.toLocaleString('en-US');
@@ -18,6 +18,8 @@ const fmt = (n: number) => n.toLocaleString('en-US');
 /** Hidden developer workbench for RQR v4 experiments. Reached from the footer version text. */
 export default function Dev() {
   const [text, setText] = useState(SAMPLES.paragraph);
+  const [protection, setProtection] = useState(0);
+  const variants = useMemo(() => variantsFor(protection), [protection]);
   return (
     <>
       <div className='border-b border-amber-200 bg-amber-50'>
@@ -34,8 +36,33 @@ export default function Dev() {
         </Container>
       </div>
       <Container className='space-y-10 py-10'>
-        <Density text={text} onText={setText} />
-        <CameraLab text={text} />
+        <Card className='flex flex-wrap items-center gap-4 p-4'>
+          <span className='text-sm font-semibold text-slate-900'>v4 protection</span>
+          <div
+            role='radiogroup'
+            aria-label='v4 protection level'
+            className='inline-flex rounded-lg bg-slate-100 p-1'
+          >
+            {PROTECTION_LEVELS.map((level, i) => (
+              <button
+                key={level.name}
+                type='button'
+                role='radio'
+                aria-checked={protection === i}
+                onClick={() => setProtection(i)}
+                className={`rounded-md px-3 py-1 text-sm ${protection === i ? 'bg-white font-semibold text-slate-900 shadow-sm' : 'text-slate-600 hover:text-slate-900'}`}
+              >
+                {level.name} · {Math.round(level.parity * 100)}%
+              </button>
+            ))}
+          </div>
+          <span className='text-xs text-slate-500'>
+            Minimum share of each block kept for repair. The encoder raises it when the grid has
+            room. v3 is fixed at 25%.
+          </span>
+        </Card>
+        <Density text={text} onText={setText} variants={variants} />
+        <CameraLab text={text} variants={variants} />
         <LiveScanner />
         <Photos />
       </Container>
@@ -45,10 +72,18 @@ export default function Dev() {
 
 // ---------- density ----------
 
-function Density({ text, onText }: { text: string; onText: (t: string) => void }) {
+function Density({
+  text,
+  onText,
+  variants,
+}: {
+  text: string;
+  onText: (t: string) => void;
+  variants: Variant[];
+}) {
   const encoded = useMemo(
     () =>
-      VARIANTS.map((variant) => {
+      variants.map((variant) => {
         if (!text) return { variant, result: null, error: 'Empty message' };
         try {
           const result = variant.encode(text);
@@ -67,7 +102,7 @@ function Density({ text, onText }: { text: string; onText: (t: string) => void }
           };
         }
       }),
-    [text]
+    [text, variants]
   );
   const baseline = encoded[0].result;
   const maxSide = Math.max(...encoded.map((e) => (e.result ? e.result.gridSize + 4 : 0)));
@@ -130,11 +165,13 @@ function Density({ text, onText }: { text: string; onText: (t: string) => void }
                   </dd>
                   <dt>Payload</dt>
                   <dd className='text-right tabular-nums'>
-                    {fmt(result.dataBytes)} B · {PAYLOAD_MODE_NAMES[result.encoding].split(' (')[0]}
+                    {fmt(result.dataBytes)} B ·{' '}
+                    {PAYLOAD_MODE_NAMES_V4[result.encoding]?.split(' (')[0] ?? '?'}
                   </dd>
                   <dt>Survives</dt>
                   <dd className='text-right tabular-nums'>
                     ~{Math.floor(result.recoverable * 100)}%
+                    {result.level !== null ? ` · ${PROTECTION_LEVELS[result.level].name}` : ''}
                   </dd>
                   <dt>Grid round trip</dt>
                   <dd
@@ -158,14 +195,17 @@ function Density({ text, onText }: { text: string; onText: (t: string) => void }
 
 type Cell = LabResult & { key: string };
 
-function CameraLab({ text }: { text: string }) {
+function CameraLab({ text, variants: all }: { text: string; variants: Variant[] }) {
   const [set, setSet] = useState<'standard' | 'hard' | 'all'>('standard');
   const [frame, setFrame] = useState(640);
-  const [enabled, setEnabled] = useState<Record<VariantId, boolean>>({
+  // Keyed without the protection suffix, so ticks survive a protection change.
+  const baseId = (id: string) => id.replace(/-p\d$/, '');
+  const [enabled, setEnabled] = useState<Record<string, boolean>>({
     v3: true,
-    'v4-8': false,
-    'v4-16': true,
-    'v4-64': true,
+    'v4-8-3f': true,
+    'v4-8-2f': true,
+    'v4-16-3f': true,
+    'v4-16-2f': true,
   });
   const [results, setResults] = useState<Record<string, Cell>>({});
   const [running, setRunning] = useState(false);
@@ -194,7 +234,7 @@ function CameraLab({ text }: { text: string }) {
   const conditionIndexes = CONDITIONS.map((c, i) => ({ c, i })).filter(
     ({ c }) => set === 'all' || c.set === set
   );
-  const variants = VARIANTS.filter((v) => enabled[v.id]);
+  const variants = all.filter((v) => enabled[baseId(v.id)]);
 
   const run = async () => {
     if (!text) return;
@@ -249,14 +289,14 @@ function CameraLab({ text }: { text: string }) {
           <fieldset>
             <legend className='text-xs font-medium text-slate-500'>Formats</legend>
             <div className='mt-1 flex flex-wrap gap-3'>
-              {VARIANTS.map((v) => (
+              {all.map((v) => (
                 <label key={v.id} className='flex items-center gap-1.5 text-sm text-slate-700'>
                   <input
                     type='checkbox'
-                    checked={enabled[v.id]}
+                    checked={!!enabled[baseId(v.id)]}
                     disabled={running}
                     onChange={(event) =>
-                      setEnabled((e) => ({ ...e, [v.id]: event.target.checked }))
+                      setEnabled((e) => ({ ...e, [baseId(v.id)]: event.target.checked }))
                     }
                   />
                   {v.label}
@@ -394,7 +434,7 @@ function FramePreview({ cell }: { cell: Cell }) {
   return (
     <div>
       <p className='text-sm font-semibold text-slate-900'>{CONDITIONS[Number(condition)].name}</p>
-      <p className='text-xs text-slate-500'>{VARIANTS.find((v) => v.id === variant)?.label}</p>
+      <p className='text-xs text-slate-500'>{variantById(variant).label}</p>
       <canvas ref={ref} className='mt-3 w-full rounded-md ring-1 ring-slate-200' />
       <p className={`mt-2 text-sm ${cell.ok ? 'text-emerald-700' : 'text-red-700'}`}>
         {cell.ok ? 'Decoded correctly' : cell.error}
