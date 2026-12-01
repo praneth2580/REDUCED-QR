@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { DevConsole, type DevLogEntry, type DevLogLevel } from '../components/DevConsole';
-import { RqrStats } from '../components/RqrStats';
+import { ResultStats } from '../site/components/ResultStats';
 import { rqrRedundancyLabel } from '../encoders/rqr/describe';
 import { RqrScanClient } from '../encoders/rqr/scanClient';
 import { asWebLink, emptyTracker, trackRead, type LockTracker } from '../encoders/rqr/scanLock';
@@ -36,7 +36,11 @@ function cameraErrorMessage(error: unknown): string {
   if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
     return 'Camera permission denied. Allow camera access and try again.';
   }
-  if (name === 'NotFoundError' || name === 'DevicesNotFoundError' || name === 'OverconstrainedError') {
+  if (
+    name === 'NotFoundError' ||
+    name === 'DevicesNotFoundError' ||
+    name === 'OverconstrainedError'
+  ) {
     return 'No usable camera was found on this device.';
   }
   if (name === 'NotReadableError' || name === 'TrackStartError') {
@@ -49,30 +53,6 @@ function formatNow(): string {
   return new Date().toLocaleTimeString();
 }
 
-async function fileToImageData(file: File, maxSide = 1024): Promise<ImageData> {
-  const url = URL.createObjectURL(file);
-  try {
-    const image = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const img = new Image();
-      img.onload = () => resolve(img);
-      img.onerror = () => reject(new Error('Could not load still image.'));
-      img.src = url;
-    });
-    const scale = Math.min(1, maxSide / Math.max(image.width, image.height));
-    const width = Math.max(21, Math.round(image.width * scale));
-    const height = Math.max(21, Math.round(image.height * scale));
-    const canvas = document.createElement('canvas');
-    canvas.width = width;
-    canvas.height = height;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) throw new Error('Canvas 2D context not supported');
-    ctx.drawImage(image, 0, 0, width, height);
-    return ctx.getImageData(0, 0, width, height);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
-}
-
 function isAbortError(error: unknown): boolean {
   return error instanceof DOMException && error.name === 'AbortError';
 }
@@ -82,7 +62,6 @@ export default function QrLiveScanner() {
   /** The visible square. Frames are cropped to it, so codes outside the guides still scan. */
   const frameRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
-  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const streamRef = useRef<MediaStream | null>(null);
   const clientRef = useRef<RqrScanClient | null>(null);
@@ -168,7 +147,12 @@ export default function QrLiveScanner() {
       clientRef.current = new RqrScanClient((reason) =>
         pushLog('warn', `Decode worker unavailable (${reason}); decoding on the main thread`)
       );
-      pushLog('info', clientRef.current.usesWorker ? 'Decoding in a background worker' : 'Decoding on the main thread');
+      pushLog(
+        'info',
+        clientRef.current.usesWorker
+          ? 'Decoding in a background worker'
+          : 'Decoding on the main thread'
+      );
     }
     return clientRef.current;
   }, [pushLog]);
@@ -180,7 +164,7 @@ export default function QrLiveScanner() {
       setPhase('locked');
       setStatus('Code found');
       setCopied(false);
-      navigator.vibrate?.(60);
+      if (navigator.userActivation?.hasBeenActive) navigator.vibrate?.(60);
       pushLog(
         'ok',
         `${source}: v${decoded.version} ${decoded.gridSize}×${decoded.gridSize} ${rqrRedundancyLabel(decoded)}${decoded.corrected ? `, repaired ${decoded.corrected} bytes` : ''}`
@@ -377,7 +361,10 @@ export default function QrLiveScanner() {
       await track.applyConstraints({ advanced: [torch] });
       setTorchOn(!torchOn);
     } catch (torchError) {
-      pushLog('warn', `Torch unavailable: ${torchError instanceof Error ? torchError.message : torchError}`);
+      pushLog(
+        'warn',
+        `Torch unavailable: ${torchError instanceof Error ? torchError.message : torchError}`
+      );
       setTorchAvailable(false);
     }
   };
@@ -424,21 +411,6 @@ export default function QrLiveScanner() {
     [accept, getClient, pushLog]
   );
 
-  const handleLoadStill = async (file: File | undefined) => {
-    if (fileInputRef.current) fileInputRef.current.value = '';
-    if (!file) return;
-    stopCamera();
-    try {
-      const image = await fileToImageData(file);
-      await processStill(image, `Still photo ${file.name}`, URL.createObjectURL(file));
-    } catch (loadError) {
-      const message = loadError instanceof Error ? loadError.message : 'Could not load still';
-      setPhase('error');
-      setError(message);
-      pushLog('error', message);
-    }
-  };
-
   const handleCaptureStill = () => {
     const video = videoRef.current;
     const frame = frameRef.current;
@@ -478,14 +450,15 @@ export default function QrLiveScanner() {
   const cornerColour = phase === 'locked' ? 'border-emerald-400' : 'border-white';
 
   return (
-    <div className='min-h-screen bg-gray-100 flex items-center justify-center p-4 text-black'>
-      <div className='w-full bg-white rounded-lg shadow-lg p-6'>
-        <h1 className='text-3xl font-bold text-center text-gray-800 mb-6'>Live RQR Scan</h1>
-
-        <div className='grid grid-cols-1 md:grid-cols-2 gap-6'>
+    <div className='text-slate-900'>
+      <div>
+        <div className='grid grid-cols-1 gap-8 md:grid-cols-2'>
           <div className='flex flex-col'>
-            <h2 className='text-xl font-semibold text-gray-700 mb-2'>Viewfinder</h2>
-            <div ref={frameRef} className='relative bg-black rounded-md overflow-hidden aspect-square w-full'>
+            <h2 className='mb-2 text-sm font-semibold text-slate-700'>Viewfinder</h2>
+            <div
+              ref={frameRef}
+              className='relative aspect-square w-full overflow-hidden rounded-2xl bg-black'
+            >
               <video
                 ref={videoRef}
                 className='absolute inset-0 h-full w-full object-cover'
@@ -506,10 +479,18 @@ export default function QrLiveScanner() {
                     className='absolute left-1/2 top-1/2 w-[72%] aspect-square -translate-x-1/2 -translate-y-1/2 rounded-sm'
                     style={{ boxShadow: '0 0 0 9999px rgba(0, 0, 0, 0.55)' }}
                   >
-                    <span className={`absolute left-0 top-0 h-8 w-8 border-l-4 border-t-4 ${cornerColour}`} />
-                    <span className={`absolute right-0 top-0 h-8 w-8 border-r-4 border-t-4 ${cornerColour}`} />
-                    <span className={`absolute bottom-0 left-0 h-8 w-8 border-b-4 border-l-4 ${cornerColour}`} />
-                    <span className={`absolute bottom-0 right-0 h-8 w-8 border-b-4 border-r-4 ${cornerColour}`} />
+                    <span
+                      className={`absolute left-0 top-0 h-8 w-8 border-l-4 border-t-4 ${cornerColour}`}
+                    />
+                    <span
+                      className={`absolute right-0 top-0 h-8 w-8 border-r-4 border-t-4 ${cornerColour}`}
+                    />
+                    <span
+                      className={`absolute bottom-0 left-0 h-8 w-8 border-b-4 border-l-4 ${cornerColour}`}
+                    />
+                    <span
+                      className={`absolute bottom-0 right-0 h-8 w-8 border-b-4 border-r-4 ${cornerColour}`}
+                    />
                   </div>
                 </div>
               )}
@@ -535,14 +516,14 @@ export default function QrLiveScanner() {
                 </div>
               )}
             </div>
-            <p className='mt-3 text-center text-gray-600' aria-live='polite'>
+            <p className='mt-3 text-center text-sm text-slate-600' aria-live='polite'>
               {status}
             </p>
             <div className='flex mt-4 flex-wrap gap-2'>
               {(phase === 'idle' || phase === 'error') && (
                 <button
                   onClick={() => void startCamera()}
-                  className='bg-blue-600 text-white px-6 py-2 rounded-md hover:bg-blue-700 transition-colors'
+                  className='inline-flex items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-700'
                 >
                   Start camera
                 </button>
@@ -550,7 +531,7 @@ export default function QrLiveScanner() {
               {phase === 'locked' && (
                 <button
                   onClick={handleScanAgain}
-                  className='bg-blue-600 text-white px-6 py-2 rounded-md hover:bg-blue-700 transition-colors'
+                  className='inline-flex items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-700'
                 >
                   Scan again
                 </button>
@@ -558,7 +539,7 @@ export default function QrLiveScanner() {
               {scanning && (
                 <button
                   onClick={handleCaptureStill}
-                  className='bg-emerald-600 text-white px-6 py-2 rounded-md hover:bg-emerald-700 transition-colors'
+                  className='inline-flex items-center justify-center rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 ring-1 ring-slate-300 ring-inset hover:bg-slate-50'
                 >
                   Capture still
                 </button>
@@ -566,27 +547,14 @@ export default function QrLiveScanner() {
               {cameraOpen && (
                 <button
                   onClick={handleStop}
-                  className='bg-gray-500 text-white px-6 py-2 rounded-md hover:bg-gray-600 transition-colors'
+                  className='inline-flex items-center justify-center rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 ring-1 ring-slate-300 ring-inset hover:bg-slate-50'
                 >
                   Stop
                 </button>
               )}
               <button
-                onClick={() => fileInputRef.current?.click()}
-                className='bg-indigo-600 text-white px-6 py-2 rounded-md hover:bg-indigo-700 transition-colors'
-              >
-                Load photo
-              </button>
-              <input
-                ref={fileInputRef}
-                type='file'
-                accept='image/*'
-                className='hidden'
-                onChange={(event) => void handleLoadStill(event.target.files?.[0])}
-              />
-              <button
                 onClick={() => setConsoleOpen((open) => !open)}
-                className='bg-gray-800 text-white px-6 py-2 rounded-md hover:bg-gray-900 transition-colors'
+                className='inline-flex items-center justify-center rounded-lg px-4 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100 hover:text-slate-900'
               >
                 {consoleOpen ? 'Hide debug log' : 'Debug log'}
               </button>
@@ -594,29 +562,32 @@ export default function QrLiveScanner() {
           </div>
 
           <div className='flex flex-col'>
-            <h2 className='text-xl font-semibold text-gray-700 mb-2'>Output</h2>
+            <h2 className='mb-2 text-sm font-semibold text-slate-700'>Result</h2>
             {error && (
-              <div className='flex items-center justify-center min-h-[200px] text-red-600 text-center px-4'>
+              <div className='flex min-h-[200px] items-center justify-center rounded-2xl border border-slate-200 px-4 text-center text-sm text-red-600'>
                 {error}
               </div>
             )}
             {!error && !result && (
-              <div className='flex items-center justify-center min-h-[200px] text-gray-400 text-center px-4'>
-                Point the camera at a Reduced-QR code. Tilted or partly lit codes are fine; it does not need to
-                fill the square.
+              <div className='flex min-h-[200px] items-center justify-center rounded-2xl border border-dashed border-slate-300 px-6 text-center text-sm text-slate-500'>
+                Point your camera at an RQR code. It doesn’t need to fill the square — tilted or
+                unevenly lit codes are fine.
               </div>
             )}
             {result && (
               <div className='flex flex-col space-y-4'>
-                <div className='bg-gray-50 p-3 rounded-md border border-gray-200 min-h-[8rem]'>
-                  <p className='text-gray-800 break-all whitespace-pre-wrap' data-testid='scan-result'>
+                <div className='min-h-[8rem] rounded-xl bg-slate-50 p-4 ring-1 ring-slate-200'>
+                  <p
+                    className='font-mono text-sm break-words whitespace-pre-wrap text-slate-900'
+                    data-testid='scan-result'
+                  >
                     {result.text}
                   </p>
                 </div>
                 <div className='flex flex-wrap gap-2'>
                   <button
                     onClick={() => void handleCopy()}
-                    className='bg-gray-700 text-white px-4 py-2 rounded-md hover:bg-gray-800 transition-colors'
+                    className='inline-flex items-center justify-center rounded-lg bg-white px-4 py-2.5 text-sm font-semibold text-slate-900 ring-1 ring-slate-300 ring-inset hover:bg-slate-50'
                   >
                     {copied ? 'Copied' : 'Copy text'}
                   </button>
@@ -625,13 +596,13 @@ export default function QrLiveScanner() {
                       href={link}
                       target='_blank'
                       rel='noopener noreferrer'
-                      className='bg-blue-600 text-white px-4 py-2 rounded-md hover:bg-blue-700 transition-colors'
+                      className='inline-flex items-center justify-center rounded-lg bg-slate-900 px-4 py-2.5 text-sm font-semibold text-white shadow-sm hover:bg-slate-700'
                     >
                       Open link
                     </a>
                   )}
                 </div>
-                <RqrStats {...result} />
+                <ResultStats result={result} />
               </div>
             )}
           </div>

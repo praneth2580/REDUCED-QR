@@ -1,18 +1,45 @@
 @import "tailwindcss";
 
+@theme {
+  --font-sans: 'Inter', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* The 8 RQR data colours, softened slightly for UI use. */
+  --color-rqr-red: #ef4444;
+  --color-rqr-yellow: #facc15;
+  --color-rqr-green: #22c55e;
+  --color-rqr-cyan: #06b6d4;
+  --color-rqr-blue: #3b82f6;
+  --color-rqr-magenta: #d946ef;
+  /* Chart series (validated pair): RQR and QR. */
+  --color-series-rqr: #257de0;
+  --color-series-qr: #f47230;
+}
+
 :root {
-  font-family: system-ui, Avenir, Helvetica, Arial, sans-serif;
-  line-height: 1.5;
-  font-weight: 400;
-
-  color-scheme: light dark;
-  color: rgba(255, 255, 255, 0.87);
-  background-color: #242424;
-
+  color-scheme: light;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+html {
+  scroll-behavior: smooth;
+}
+
+body {
+  margin: 0;
+  background: #ffffff;
+  color: #0f172a;
+  font-family: var(--font-sans);
+  line-height: 1.5;
+}
+
+/* Legacy developer tools (Labs) were built for a dark page. */
+.labs-legacy {
+  background-color: #242424;
+  color: rgba(255, 255, 255, 0.87);
+  color-scheme: dark;
 }
 
 /* --- START HUFFMAN TREE STYLES --- */

@@ -1,40 +1,70 @@
-import { Routes, Route } from 'react-router-dom';
-import './App.css';
-import { routesConfig } from './routes';
-import { Navigation } from './components/Navigation';
-import Home from './Home';
-import type { ReactNode } from 'react';
+import { useEffect } from 'react';
+import { Navigate, Route, Routes, useLocation, useParams } from 'react-router-dom';
+import { SiteFooter } from './site/components/SiteFooter';
+import { SiteHeader } from './site/components/SiteHeader';
+import Compare from './site/pages/Compare';
+import Create from './site/pages/Create';
+import HowItWorks from './site/pages/HowItWorks';
+import Labs, { LabTool } from './site/pages/Labs';
+import Landing from './site/pages/Landing';
+import NotFound from './site/pages/NotFound';
+import Scan from './site/pages/Scan';
 
-interface RouteConfig {
-  path: string;
-  element?: ReactNode;
-  children?: RouteConfig[];
-}
-
-const renderRoutes = (routes: RouteConfig[]) => {
-  return routes.map((route: RouteConfig) => {
-    const { path, element, children } = route;
-    if (children) {
-      return (
-        <Route key={path} path={path} element={element}>
-          {renderRoutes(children)}
-        </Route>
-      );
-    }
-    return <Route key={path} path={path} element={element} />;
-  });
+const TITLES: Record<string, string> = {
+  '/': 'RQR — colour codes that hold more',
+  '/create': 'Create a code · RQR',
+  '/scan': 'Scan a code · RQR',
+  '/compare': 'RQR vs QR · RQR',
+  '/how-it-works': 'How it works · RQR',
+  '/labs': 'Labs · RQR',
 };
 
-function App() {
+/** Scroll to top and set the document title on every page change. */
+function PageEffects() {
+  const { pathname } = useLocation();
+  useEffect(() => {
+    window.scrollTo(0, 0);
+    document.title =
+      TITLES[pathname] ?? (pathname.startsWith('/labs') ? 'Labs · RQR' : 'Page not found · RQR');
+  }, [pathname]);
+  return null;
+}
+
+/** Old developer-portal URLs keep working. */
+function LegacyLab() {
+  const { tool } = useParams();
+  return <Navigate to={`/labs/${tool}`} replace />;
+}
+
+export default function App() {
   return (
-    <div>
-      <Navigation />
-      <Routes>
-        <Route path='/' element={<Home />} />
-        {renderRoutes(routesConfig)}
-      </Routes>
+    <div className='flex min-h-screen flex-col'>
+      <a
+        href='#main'
+        className='sr-only focus:not-sr-only focus:absolute focus:top-2 focus:left-2 focus:z-50 focus:rounded-md focus:bg-white focus:px-3 focus:py-2'
+      >
+        Skip to content
+      </a>
+      <PageEffects />
+      <SiteHeader />
+      <main id='main' className='flex-1'>
+        <Routes>
+          <Route path='/' element={<Landing />} />
+          <Route path='/create' element={<Create />} />
+          <Route path='/scan' element={<Scan />} />
+          <Route path='/compare' element={<Compare />} />
+          <Route path='/how-it-works' element={<HowItWorks />} />
+          <Route path='/labs' element={<Labs />} />
+          <Route path='/labs/:tool' element={<LabTool />} />
+          <Route path='/qr/live-scan' element={<Navigate to='/scan' replace />} />
+          <Route path='/qr/qr-decoder' element={<Navigate to='/scan?tab=image' replace />} />
+          <Route path='/qr/qr-extractor' element={<Navigate to='/labs/qr-extractor' replace />} />
+          <Route path='/demo/:tool' element={<LegacyLab />} />
+          <Route path='/bin/:tool' element={<LegacyLab />} />
+          <Route path='*' element={<NotFound />} />
+        </Routes>
+      </main>
+      <SiteFooter />
     </div>
   );
 }
-
-export default App;

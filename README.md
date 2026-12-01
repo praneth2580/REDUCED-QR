@@ -6,16 +6,18 @@ RQR (Reduced QR) is a colour 2D code built in React and TypeScript. Text is comp
 
 The project also includes interactive demos of the compression algorithms it grew out of.
 
-## Features
+## Site
 
 | Page | What it does |
 |---|---|
-| **Home** | Generate an RQR code from text, then download or share it as a PNG. Cells are whole pixels and there is a white margin round the code. Keep the margin when you print or display the code, because it makes the corner markers easy to find. |
-| **QR → Image to Text** | Decode an RQR code from an image file. |
-| **QR → Live Scan** | Scan an RQR code with the camera (needs HTTPS or localhost). Decoding runs in a background worker. It handles tilted codes and warm or cool lighting, and offers copy, open-link, camera switch and torch where the device supports them. |
-| **QR → Qr Extractor** | Drag a box around a code in a busy photo and decode just that part. |
-| **Demos** | Huffman (characters and words), RLE, dictionary and dictionary-group compression. |
-| **Binary** | Save text to a packed bit file and load it back. |
+| **Home** (`/`) | Landing page: what RQR is, a live RQR-vs-QR comparison, how it works, FAQ. |
+| **Create** (`/create`) | Type a message and the code updates live. Download a crisp PNG (whole-pixel cells, white margin) or share it. |
+| **Scan** (`/scan`) | Scan with the camera (decoding runs in a background worker) or open an image file. |
+| **Compare** (`/compare`) | Your message as RQR and as a real QR Code (level M), drawn at the same cell size, plus a capacity chart. |
+| **How it works** (`/how-it-works`) | Interactive anatomy of a real code and the write/read pipeline. |
+| **Labs** (`/labs`) | The original compression and binary experiments. Old portal URLs redirect here. |
+
+Everything runs in the browser; nothing is uploaded. The QR Codes in the comparison are made with [qrcode-generator](https://github.com/kazuhikoarase/qrcode-generator). `src/site/qrCapacity.ts` holds QR's byte capacities, measured with that library by `node scripts/gen-qr-capacity.mjs`.
 
 ## How an RQR code works (format v3)
 

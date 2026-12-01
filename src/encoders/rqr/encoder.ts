@@ -84,29 +84,38 @@ export function paintSymbol(size: number, bytes: Uint8Array): string[][] {
  * Reed-Solomon error correction, in the smallest grid that keeps at least MIN_ECC_RATIO
  * of every block as parity. Spare space also becomes parity.
  */
+/**
+ * The smallest grid that holds `payloadBytes` with at least MIN_ECC_RATIO parity per block,
+ * or null if even the largest grid is too small. Cheap: no symbol is painted.
+ */
+export function chooseGridSize(payloadBytes: number): { size: number; recoverable: number } | null {
+  for (const size of SIZES) {
+    const plan = planBlocks(bodyLength(capacityBytes(size)), payloadBytes);
+    if (plan && meetsMinimumEcc(plan)) return { size, recoverable: recoverableFraction(plan) };
+  }
+  return null;
+}
+
 export function encode(text: string): RqrEncodeResult {
   if (!text) throw new Error('Cannot encode empty data.');
   const payload = encodePayload(text);
-
-  for (const size of SIZES) {
-    const capacity = capacityBytes(size);
-    const plan = planBlocks(bodyLength(capacity), payload.bytes.length);
-    if (!plan || !meetsMinimumEcc(plan)) continue;
-    const bytes = buildEccBytes(payload.bytes, capacity, RQR_VERSION);
-    const layout = layoutFor(size);
-    return {
-      grid: paintSymbol(size, bytes),
-      gridSize: size,
-      version: RQR_VERSION,
-      encoding: payload.mode,
-      dataBytes: payload.bytes.length,
-      cellsUsed: Math.ceil((payload.bytes.length * 8) / BITS_PER_CELL),
-      cellsAvailable: layout.dataCells.length,
-      recoverable: recoverableFraction(plan),
-    };
+  const choice = chooseGridSize(payload.bytes.length);
+  if (!choice) {
+    const largest = capacityBytes(SIZES[SIZES.length - 1]);
+    const needed = Math.ceil(payload.bytes.length / (1 - MIN_ECC_RATIO)) + 2 * META_BLOCK_BYTES;
+    throw new RqrCapacityError(needed, largest);
   }
 
-  const largest = capacityBytes(SIZES[SIZES.length - 1]);
-  const needed = Math.ceil(payload.bytes.length / (1 - MIN_ECC_RATIO)) + 2 * META_BLOCK_BYTES;
-  throw new RqrCapacityError(needed, largest);
+  const { size, recoverable } = choice;
+  const bytes = buildEccBytes(payload.bytes, capacityBytes(size), RQR_VERSION);
+  return {
+    grid: paintSymbol(size, bytes),
+    gridSize: size,
+    version: RQR_VERSION,
+    encoding: payload.mode,
+    dataBytes: payload.bytes.length,
+    cellsUsed: Math.ceil((payload.bytes.length * 8) / BITS_PER_CELL),
+    cellsAvailable: layoutFor(size).dataCells.length,
+    recoverable,
+  };
 }
